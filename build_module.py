@@ -13,6 +13,7 @@ rootfs/ 保持镜像内目录结构（usr/local/bin、app/ui、usr/share/zoneinf
 import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 
@@ -137,6 +138,9 @@ def main():
         sys.exit("缺少 ui 目录")
     ui_dst = os.path.join(STAGE, "ui")
     shutil.copytree(ui_src, ui_dst)
+    # 手机面板前端补丁：连通测试弹窗支持选择网关 API Key（幂等，锚点变动会报错防呆）
+    subprocess.run([sys.executable, os.path.join(HERE, "scripts", "ci", "patch_mobile_ui.py"),
+                    os.path.join(ui_dst, "m", "mobile.js")], check=True)
     ui_files = sum(len(f) for _, _, f in os.walk(ui_dst))
 
     # 4) module.prop：换版本号 + 上游版本标注
