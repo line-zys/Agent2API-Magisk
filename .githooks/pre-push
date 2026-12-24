@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# 只允许推送到 origin（当前账号的 fork）。
+# pre-push hook 参数：$1 = remote name, $2 = remote url
+set -euo pipefail
+
+remote="${1:-}"
+
+if [ "$remote" != "origin" ]; then
+  echo "ERROR: pre-push 拒绝推送：目标 remote 是 '${remote:-<empty>}'，只允许推送到 origin。" >&2
+  exit 1
+fi
+
+exit 0

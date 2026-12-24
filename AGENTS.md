@@ -1,5 +1,9 @@
 # 仓库协作规则
 
+## 仓库协作规则
+
+- 初始化环境时执行 `git config core.hooksPath .githooks`。
+
 ## 远程仓库
 
 - 只允许操作 `origin`（当前账号的 fork），禁止添加或使用 `upstream`。
