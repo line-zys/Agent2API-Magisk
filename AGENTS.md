@@ -8,6 +8,7 @@
 
 - 只允许操作 `origin`（当前账号的 fork），禁止添加或使用 `upstream`。
 - 不要执行任何针对 `upstream` 的 fetch、pull、push 或其他操作。
+- 禁止根据 `UPSTREAM` 文件添加 `upstream` remote 或对上游执行任何写操作。
 
 ## GitHub 操作限制
 
