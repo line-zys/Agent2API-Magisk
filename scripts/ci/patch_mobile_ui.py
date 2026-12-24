@@ -2,177 +2,234 @@
 # -*- coding: utf-8 -*-
 """给上游运行体里的手机面板（ui/m/mobile.js）打「模型连通测试可选 API Key」补丁。
 
-背景（上游 3.7.4 现状）：
-  - 手机面板「在线模型连通测试」弹窗（函数 rk）没有 Key 选择器，调 /api/models/test 也不传 Key；
-  - 全局请求函数 Op 会从本地缓存塞一个旧的 x-api-key（ou() 里的 p1()），一旦该 Key 被删/停用，
-    后端就返回「所选 API Key 已失效、停用或不可用」，并且 Op 在 401 invalid_api_key 时会触发
-    全局跳转到 Key 设置页，用户既没法在弹窗里换 Key，又被弹走。
+背景（上游 3.7.4 / 3.7.5 现状）：
+  - 手机面板「在线模型连通测试」弹窗没有 Key 选择器，调 /api/models/test 也不传所选 Key；
+  - 全局请求函数会从本地缓存塞一个旧的 x-api-key，一旦该 Key 被删/停用，后端就返回
+    「所选 API Key 已失效、停用或不可用」，并且 401 invalid_api_key 时会触发全局跳转 Key 页。
 
-补丁内容（只改前端静态 JS，不改二进制）：
-  1. Op 新增 gatewayKey 选项：仅覆盖 x-api-key 请求头（保留面板会话的 Authorization / x-panel-token），
-     且指定了 gatewayKey 时不再触发全局 ru?.("key") 跳转。
-  2. Nj（POST /api/models/test）支持第 3 个参数传入所选 Key 的完整密钥串。
-  3. rk 弹窗新增「API Key」选择行：拉取 /api/model-access/keys 中已启用的 Key，适配当前模型/提供商的
-     排前面并优先选中，支持随时换 Key、记忆上次选择、失效自动回退，以及没有可用 Key 时的明确提示。
+补丁做法（自适应压缩变量名，已验证兼容上游 3.7.4 与 3.7.5，只改前端静态 JS）：
+  不硬编码混淆后的函数名/变量名，而是用语义锚点在目标 bundle 里动态提取：
+    - 请求头构造处的变量名、401 invalid_api_key 的全局跳转函数名；
+    - /api/models/test 的请求封装函数名与其内部 fetch 封装名；
+    - 测试弹窗函数边界、React 变量、jsx 运行时变量、toast 对象、底部选择器组件 et、Sheet 组件 st。
+  然后在原弹窗基础上做微创注入：插入 Hooks 状态与底部 Key 选择行、给发送按钮加禁用条件、
+  发送前校验所选 Key 并把其完整密钥作为 gatewayKey 传给请求封装（只覆盖 x-api-key 头）。
+
+  脚本幂等（带补丁标记时直接跳过）；任何锚点缺失或不唯一都会直接报错退出，绝不静默产出坏包。
 
 用法：
   python3 scripts/ci/patch_mobile_ui.py [mobile.js 路径]
   - 不传路径时自动在 rootfs/app/ui/m/mobile.js 与 rootfs/ui/m/mobile.js 中查找。
-  - 幂等：已打过补丁时直接跳过；锚点数量不是预期 1 次时报错退出，避免上游改版后静默打坏 bundle。
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
-MARKER = "__AG2A_MOBILE_TEST_KEY_FIX_V1__"
+MARKER = "__AG2A_MOBILE_TEST_KEY_FIX_V2__"
 STORE_KEY = "agent2api.mobile-model-test-key"
 
-ANCHOR_OP_HEADERS_OLD = (
-    'const y=ou();s.apiKey!==void 0&&(y["x-api-key"]=s.apiKey,'
-    "y.Authorization=`Bearer ${s.apiKey}`);"
-)
-ANCHOR_OP_HEADERS_NEW = (
-    'const y=ou();s.apiKey!==void 0&&(y["x-api-key"]=s.apiKey,'
-    "y.Authorization=`Bearer ${s.apiKey}`),s.gatewayKey!==void 0&&(y[\"x-api-key\"]=s.gatewayKey);"
-)
 
-ANCHOR_OP_401_OLD = 'else C==="invalid_api_key"&&s.apiKey===void 0&&ru?.("key")'
-ANCHOR_OP_401_NEW = (
-    'else C==="invalid_api_key"&&s.apiKey===void 0&&s.gatewayKey===void 0&&ru?.("key")'
-)
+def unique_re(pattern, text, label, flags=0):
+    matches = list(re.finditer(pattern, text, flags))
+    if len(matches) != 1:
+        sys.exit(f"锚点正则 [{label}] 匹配次数为 {len(matches)}（预期 1），上游代码可能已变动，停止打补丁")
+    return matches[0]
 
-ANCHOR_NJ_OLD = (
-    'function Nj(n,s){return ye("/api/models/test",{method:"POST",body:n,signal:s})}'
-)
-ANCHOR_NJ_NEW = (
-    'function Nj(n,s,o){return ye("/api/models/test",'
-    '{method:"POST",body:n,signal:s,...o?{gatewayKey:o}:{}})}'
-)
 
-RK_START = "function rk({model:n,onClose:s}){"
-RK_END = "function ok({onClose:n}){"
+def consistent_var(pattern, text, label):
+    """提取标识符：允许多次匹配（如多处 useState），但捕获到的变量名必须全部一致。"""
+    vals = {m.group(1) for m in re.finditer(pattern, text)}
+    if len(vals) != 1:
+        sys.exit(f"标识符锚点 [{label}] 提取结果不一致: {vals}")
+    return next(iter(vals))
 
-# 使用 bundle 同作用域内已有组件/工具：
-#   m(React)、a(jsx runtime)、st(弹窗 Sheet)、Me(卡片 section)、xn(提供商图标)、Ze(提供商名)、
-#   dn(分段按钮)、Ae(徽标)、Ie(图标)、N(toast)、nk(结果图片列表)、ek(参考图编辑)、Ar(耗时格式化)、
-#   ye(请求封装)、Nj(/api/models/test 封装)、et(底部选项选择器 Sheet，内部走 createPortal)。
-NEW_RK = r'''function rk({model:n,onClose:s}){
-/*__AG2A_MOBILE_TEST_KEY_FIX_V1__*/
-const STORE_KEY="__STORE_KEY__",PROMPT_TEXT="你好，请用一句话回答1+1等于几？",PROMPT_IMG="一只坐在窗台晒太阳的橘猫",PROMPT_EDIT="把画面改成温暖的日落色调";
-const PROTO_CHAT=[{id:"chat_completions",label:"OpenAI Chat"},{id:"responses",label:"Responses"},{id:"anthropic",label:"Anthropic"},{id:"gemini",label:"Gemini"}],PROTO_EMB=[{id:"embeddings",label:"Embeddings"}],PROTO_RERANK=[{id:"rerank",label:"Rerank"}],PROTO_DEC=[{id:"decisions",label:"Decisions"},{id:"systemone",label:"System One"}];
-const modelId=n.id||n.name||"",provId=n.provider||"",isImg=n.kind==="image"||n.supports_image_generation===!0||n.supports_image_editing===!0||n.effectiveProtocol==="images",canGen=isImg&&(n.supports_image_generation===!0||n.supports_image_generation!==!1&&n.supports_image_editing!==!0),canEdit=isImg&&n.supports_image_editing===!0,isImgOnly=isImg&&!canGen&&!canEdit,isEmb=n.kind==="embedding"||n.supports_embeddings===!0,isRerank=n.kind==="rerank"||n.supports_rerank===!0,isDec=n.kind==="decision"||n.supports_decisions===!0;
-const imgOpts=[...canGen?[{id:"images_generations",label:"图片生成"}]:[],...canEdit?[{id:"images_edits",label:"图片编辑"}]:[]];
-const initProto=isImg?canGen?"images_generations":"images_edits":isEmb?"embeddings":isRerank?"rerank":isDec?"decisions":"chat_completions";
-const defaultPrompt=p=>p==="images_generations"?PROMPT_IMG:p==="images_edits"?PROMPT_EDIT:isEmb?"你好":isRerank?"人工智能":isDec?"订单破损，请尽快退款":PROMPT_TEXT;
-const[curProto,setProto]=m.useState(()=>initProto),[promptText,setPrompt]=m.useState(()=>defaultPrompt(initProto)),[imgSize,setImgSize]=m.useState(""),[refImages,setRefImages]=m.useState([]),[sending,setSending]=m.useState(!1),[result,setResult]=m.useState(null);
-const[keyList,setKeyList]=m.useState([]),[keysReady,setKeysReady]=m.useState(!1),[keysLoading,setKeysLoading]=m.useState(!1),[keysErr,setKeysErr]=m.useState(""),[keyId,setKeyId]=m.useState(""),[pickerOpen,setPickerOpen]=m.useState(!1),[reloadTick,setReloadTick]=m.useState(0);
-const editing=canEdit&&curProto==="images_edits";
-m.useEffect(()=>{setProto(initProto),setPrompt(defaultPrompt(initProto)),setImgSize(""),setRefImages([]),setResult(null)},[modelId,provId,initProto]);
-function listModeList(v){return Array.isArray(v)?v.filter(x=>typeof x==="string"):[]}
-function fitsKey(k){const match=(arr,v)=>!arr.length||arr.some(x=>String(x).trim().toLowerCase()===String(v||"").trim().toLowerCase());return match(k.allowedModels,modelId)&&match(k.allowedProviders,provId)}
-function scopeText(k){return k.allowedProviders.length?`限 ${k.allowedProviders.length} 个提供商`:"全提供商可用"}
-m.useEffect(()=>{let alive=!0;(async()=>{setKeysLoading(!0),setKeysErr("");try{const res=await ye("/api/model-access/keys");if(!alive)return;const raw=Array.isArray(res?.keys)?res.keys:Array.isArray(res?.data?.keys)?res.data.keys:[];const list=raw.filter(k=>k&&k.enabled!==!1&&typeof k.id==="string"&&k.id&&typeof k.key==="string"&&k.key).map(k=>({id:k.id,name:typeof k.name==="string"?k.name:"",key:k.key,masked:typeof k.masked==="string"?k.masked:"",allowedProviders:listModeList(k.allowedProviders),allowedModels:listModeList(k.allowedModels)}));list.sort((a,b)=>Number(fitsKey(b))-Number(fitsKey(a)));setKeyList(list),setKeysReady(!0);let saved="";try{saved=localStorage.getItem(STORE_KEY)||""}catch{}const chosen=list.find(k=>k.id===keyId&&fitsKey(k))||list.find(k=>k.id===saved&&fitsKey(k))||list.find(k=>fitsKey(k))||list[0];setKeyId(chosen?chosen.id:"")}catch(e){if(alive){setKeysErr(e instanceof Error?e.message:String(e)),setKeysReady(!0)}}finally{if(alive)setKeysLoading(!1)}})();return()=>{alive=!1}},[modelId,provId,reloadTick]);
-function chooseKey(id){setKeyId(id);try{localStorage.setItem(STORE_KEY,id)}catch{}}
-function onProtoChange(p){const d=defaultPrompt(curProto);setProto(p),(!promptText.trim()||promptText.trim()===d)&&setPrompt(defaultPrompt(p))}
-const selectedKey=keyList.find(k=>k.id===keyId)||null;
-const sendTest=async()=>{if(!modelId||!provId||sending||isImgOnly)return;if(editing&&!refImages.length){N.toast("图片编辑需要至少选择 1 张参考图","danger");return}if(!selectedKey){N.toast("请先选择一把已启用的 API Key","danger");return}if(!fitsKey(selectedKey)){N.toast("所选 Key 未授权当前模型或提供商，请换一把 Key","danger");return}setSending(!0),setResult(null);try{const proto= isImg?curProto==="images_edits"&&canEdit?"images_edits":canGen?"images_generations":"images_edits":isEmb?"embeddings":isRerank?"rerank":isDec?curProto==="systemone"?"systemone":"decisions":curProto;const res=await Nj({provider:provId,model:modelId,prompt:promptText.trim()||defaultPrompt(proto),protocol:proto,...isImg&&imgSize?{size:imgSize}:{},...proto==="images_edits"?{images:refImages}:{}},void 0,selectedKey.key);setResult(res)}catch(e){setResult({ok:!1,error:e instanceof Error?e.message:"请求失败"})}finally{setSending(!1)}};
-const outImages=Array.isArray(result?.images)?result.images:[],durMs=result?.durationMs??result?.duration_ms,hitAcc=result?.accountName||result?.account_name||result?.accountId||result?.account_id,okFlag=!!(result&&!result.error&&(result.ok||result.success||result.reply||result.content||outImages.length>0));
-const keyLabel=selectedKey?`${selectedKey.name||selectedKey.id}${selectedKey.masked?` (${selectedKey.masked})`:""}`:keysLoading?"正在读取已启用的 API Key…":"请选择 API Key";
-const pickerOptions=keyList.map(k=>({value:k.id,label:`${k.name||k.id}${k.masked?` · ${k.masked}`:""}`,subtitle:`${scopeText(k)}${fitsKey(k)?"":" · 未授权当前模型/提供商"}`,badge:fitsKey(k)?"适用":void 0}));
-return a.jsxs(st,{open:!0,title:"在线模型连通测试",onClose:s,children:[
-  a.jsxs(Me,{children:[
-    a.jsxs("div",{style:{display:"flex",alignItems:"center",gap:12},children:[
-      a.jsx(xn,{provider:provId,label:n.providerLabel,size:42}),
-      a.jsxs("div",{style:{minWidth:0,flex:1},children:[
-        a.jsx("div",{className:"fc-mono",style:{fontSize:14.5,fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"},children:modelId}),
-        a.jsx("div",{style:{fontSize:12.5,color:"var(--fc-text-secondary)"},children:Ze(provId,n.providerLabel)})
-      ]})
-    ]}),
-    isImgOnly?a.jsx("div",{className:"fc-inner-block",style:{color:"var(--fc-danger)",fontSize:12.5},children:"该提供商当前未启用图片生成或图片编辑通道，请检查并更新提供商插件。"}):a.jsxs("div",{style:{display:"flex",flexDirection:"column",gap:6},children:[
-      a.jsx("span",{style:{fontSize:12,fontWeight:600,color:"var(--fc-text-secondary)"},children:"调用协议"}),
-      a.jsx(dn,{inCard:!0,options:isImg?imgOpts:isEmb?PROTO_EMB:isRerank?PROTO_RERANK:isDec?PROTO_DEC:PROTO_CHAT,value:curProto,onChange:onProtoChange})
-    ]}),
-    a.jsxs("div",{style:{display:"flex",flexDirection:"column",gap:6},children:[
-      a.jsxs("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8},children:[
-        a.jsx("span",{style:{fontSize:12,fontWeight:600,color:"var(--fc-text-secondary)"},children:"API Key"}),
-        a.jsx("button",{type:"button",className:"fc-btn is-sm is-pill",style:{padding:"2px 10px",fontSize:12},disabled:keysLoading||sending,onClick:()=>setReloadTick(t=>t+1),children:keysLoading?"加载中…":"刷新"})
-      ]}),
-      a.jsxs("button",{type:"button",className:"fc-input",style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,width:"100%",textAlign:"left",cursor:"pointer",height:"auto",minHeight:40},disabled:sending||isImgOnly,onClick:()=>setPickerOpen(!0),children:[
-        a.jsx("span",{style:{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flex:1},children:keyLabel}),
-        a.jsx("span",{style:{color:"var(--fc-text-secondary)",flexShrink:0},children:"▾"})
-      ]}),
-      keysErr?a.jsxs("div",{style:{fontSize:12,color:"var(--fc-danger)",display:"flex",gap:8,alignItems:"center"},children:[a.jsx("span",{children:"读取 Key 失败："+keysErr}),a.jsx("button",{type:"button",className:"fc-btn is-sm is-pill",onClick:()=>setReloadTick(t=>t+1),children:"重试"})]}):null,
-      !keysErr&&keysReady&&keyList.length===0?a.jsx("div",{style:{fontSize:12,color:"var(--fc-danger)"},children:"没有已启用的 API Key，请先在「Key」页创建并启用"}):null,
-      selectedKey&&!fitsKey(selectedKey)?a.jsx("div",{style:{fontSize:12,color:"var(--fc-danger)"},children:"所选 Key 未授权当前模型或提供商，请点击上方重新选择"}):null,
-      !selectedKey&&keysReady&&keyList.length>0?a.jsx("div",{style:{fontSize:12,color:"var(--fc-text-secondary)"},children:"测试请求将使用所选 Key 鉴权并记录 Key 名称"}):null
-    ]}),
-    a.jsx("textarea",{className:"fc-textarea",rows:2,value:promptText,onChange:e=>setPrompt(e.target.value),placeholder:isImg?editing?"输入图片编辑指令…":"输入生图提示词…":isEmb?"输入测试文本…":isRerank?"输入测试查询语句…":isDec?"输入待评估材料…":"输入测试提示词…"}),
-    isImg&&!isImgOnly?a.jsx(ek,{editing,size:imgSize,onSizeChange:setImgSize,images:refImages,onImagesChange:setRefImages}):null,
-    a.jsxs("button",{type:"button",className:"fc-btn is-primary",disabled:sending||isImgOnly||editing&&!refImages.length||!selectedKey,onClick:sendTest,children:[
-      a.jsx(Ie,{name:"bolt",size:16}),
-      a.jsx("span",{children:sending?(isImg?"正在等待上游出图…":"正在请求上游模型…"):"发送测试请求"})
-    ]})
+
+def insert_call_third_arg(fn_body, call_prefix, extra_args, label):
+    """把 `await fn({...})` 形式的第一个调用参数列表末尾追加 extra_args（按括号配对找右括号）。"""
+    idx = fn_body.find(call_prefix)
+    if idx < 0 or fn_body.count(call_prefix) != 1:
+        sys.exit(f"{label} 调用点数量异常（{fn_body.count(call_prefix)}），停止打补丁")
+    open_pos = idx + len(call_prefix) - 1  # 指向 '('
+    depth = 0
+    quote = None
+    esc = False
+    for pos in range(open_pos, len(fn_body)):
+        ch = fn_body[pos]
+        if quote:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return fn_body[:pos] + extra_args + fn_body[pos:]
+    sys.exit(f"{label} 调用括号未闭合，停止打补丁")
+
+
+# 在弹窗 `return` 之前注入的 Hooks / 状态 / 辅助函数。变量统一用 ag 前缀避免与压缩短变量重名。
+PRE_RETURN_TMPL = r'''
+const [agKeyList,setAgKeyList]=__R__.useState([]),[agKeysReady,setAgKeysReady]=__R__.useState(!1),[agKeysLoading,setAgKeysLoading]=__R__.useState(!1),[agKeysErr,setAgKeysErr]=__R__.useState(""),[agKeyId,setAgKeyId]=__R__.useState(""),[agPickerOpen,setAgPickerOpen]=__R__.useState(!1),[agReload,setAgReload]=__R__.useState(0);
+const agMid=__MV__.id||__MV__.name||"",agProv=__MV__.provider||"";
+function agStrArr(v){return Array.isArray(v)?v.filter(x=>typeof x==="string"):[]}
+function agFits(k){const match=(arr,v)=>!arr.length||arr.some(x=>String(x).trim().toLowerCase()===String(v||"").trim().toLowerCase());return match(k.allowedModels,agMid)&&match(k.allowedProviders,agProv)}
+function agScope(k){return k.allowedProviders.length?`限 ${k.allowedProviders.length} 个提供商`:"全提供商可用"}
+__R__.useEffect(()=>{let alive=!0;(async()=>{setAgKeysLoading(!0),setAgKeysErr("");try{const res=await __YE__("/api/model-access/keys");if(!alive)return;const raw=Array.isArray(res?.keys)?res.keys:Array.isArray(res?.data?.keys)?res.data.keys:[];const list=raw.filter(k=>k&&k.enabled!==!1&&typeof k.id==="string"&&k.id&&typeof k.key==="string"&&k.key).map(k=>({id:k.id,name:typeof k.name==="string"?k.name:"",key:k.key,masked:typeof k.masked==="string"?k.masked:"",allowedProviders:agStrArr(k.allowedProviders),allowedModels:agStrArr(k.allowedModels)}));list.sort((a,b)=>Number(agFits(b))-Number(agFits(a)));setAgKeyList(list),setAgKeysReady(!0);let saved="";try{saved=localStorage.getItem("__STORE__")||""}catch{}const chosen=list.find(k=>k.id===agKeyId&&agFits(k))||list.find(k=>k.id===saved&&agFits(k))||list.find(k=>agFits(k))||list[0];setAgKeyId(chosen?chosen.id:"")}catch(e){if(alive){setAgKeysErr(e instanceof Error?e.message:String(e)),setAgKeysReady(!0)}}finally{if(alive)setAgKeysLoading(!1)}})();return()=>{alive=!1}},[agMid,agProv,agReload]);
+function agChoose(id){setAgKeyId(id);try{localStorage.setItem("__STORE__",id)}catch{}}
+const agSelected=agKeyList.find(k=>k.id===agKeyId)||null,agKeyLabel=agSelected?`${agSelected.name||agSelected.id}${agSelected.masked?` (${agSelected.masked})`:""}`:agKeysLoading?"正在读取已启用的 API Key…":"请选择 API Key";
+const agPickerOpts=agKeyList.map(k=>({value:k.id,label:`${k.name||k.id}${k.masked?` · ${k.masked}`:""}`,subtitle:`${agScope(k)}${agFits(k)?"":" · 未授权当前模型/提供商"}`,badge:agFits(k)?"适用":void 0}));
+'''
+
+# 插在 textarea 前面的 Key 选择 UI 块（末尾附带 et 底部选择器，et 内部是 createPortal 到 body，放这里不影响布局）
+KEY_UI_TMPL = r'''__A__.jsxs("div",{style:{display:"flex",flexDirection:"column",gap:6},children:[
+  __A__.jsxs("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8},children:[
+    __A__.jsx("span",{style:{fontSize:12,fontWeight:600,color:"var(--fc-text-secondary)"},children:"API Key"}),
+    __A__.jsx("button",{type:"button",className:"fc-btn is-sm is-pill",style:{padding:"2px 10px",fontSize:12},disabled:agKeysLoading,onClick:()=>setAgReload(t=>t+1),children:agKeysLoading?"加载中…":"刷新"})
   ]}),
-  result?a.jsxs(Me,{children:[
-    a.jsxs("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8},children:[
-      a.jsx("span",{style:{fontSize:14,fontWeight:700},children:"测试结果"}),
-      a.jsxs("div",{style:{display:"flex",gap:6},children:[durMs!==void 0?a.jsx(Ae,{children:Ar(durMs)}):null,a.jsx(Ae,{tone:okFlag?"success":"danger",children:okFlag?"连通正常":"调用失败"})]})
-    ]}),
-    hitAcc?a.jsx("div",{style:{fontSize:12,color:"var(--fc-text-secondary)"},children:["命中账号：",hitAcc]}):null,
-    result.error?a.jsx("div",{className:"fc-inner-block",style:{color:"var(--fc-danger)",fontSize:13,wordBreak:"break-word"},children:result.error}):null,
-    result.reasoning?a.jsx("div",{className:"fc-inner-block",style:{fontSize:12.5,color:"var(--fc-text-secondary)",whiteSpace:"pre-wrap",wordBreak:"break-word"},children:["思考过程：",result.reasoning]}):null,
-    outImages.length>0?a.jsx(nk,{images:outImages}):result.reply||result.content?a.jsx("div",{className:"fc-inner-block",style:{fontSize:13.5,color:"var(--fc-text)",whiteSpace:"pre-wrap",wordBreak:"break-word"},children:result.reply||result.content}):null
-  ]}):null,
-  a.jsx(et,{open:pickerOpen,title:"选择测试用的 API Key",searchable:!0,searchPlaceholder:"搜索 Key 名称或掩码",emptyTitle:"没有已启用的 API Key",options:pickerOptions,value:keyId,onSelect:chooseKey,onClose:()=>setPickerOpen(!1)})
-]})}
-'''.replace("__STORE_KEY__", STORE_KEY)
+  __A__.jsxs("button",{type:"button",className:"fc-input",style:{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,width:"100%",textAlign:"left",cursor:"pointer",height:"auto",minHeight:40},disabled:agKeysLoading,onClick:()=>setAgPickerOpen(!0),children:[
+    __A__.jsx("span",{style:{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flex:1},children:agKeyLabel}),
+    __A__.jsx("span",{style:{color:"var(--fc-text-secondary)",flexShrink:0},children:"▾"})
+  ]}),
+  agKeysErr?__A__.jsxs("div",{style:{fontSize:12,color:"var(--fc-danger)"},children:["读取 Key 失败：",agKeysErr,"（可点右上角刷新重试）"]}):null,
+  !agKeysErr&&agKeysReady&&agKeyList.length===0?__A__.jsx("div",{style:{fontSize:12,color:"var(--fc-danger)"},children:"没有已启用的 API Key，请先在「Key」页创建并启用"}):null,
+  agSelected&&!agFits(agSelected)?__A__.jsx("div",{style:{fontSize:12,color:"var(--fc-danger)"},children:"所选 Key 未授权当前模型或提供商，请点击上方重新选择"}):null,
+  __A__.jsx(__PICKER__,{open:agPickerOpen,title:"选择测试用的 API Key",searchable:!0,searchPlaceholder:"搜索 Key 名称或掩码",emptyTitle:"没有已启用的 API Key",options:agPickerOpts,value:agKeyId,onSelect:agChoose,onClose:()=>setAgPickerOpen(!1)})
+]}),
+'''
 
 
-def replace_once(text, old, new, label):
-    count = text.count(old)
-    if count != 1:
-        sys.exit(f"锚点 [{label}] 匹配次数为 {count}（预期 1），上游代码可能已变动，停止打补丁以免产出坏包")
-    return text.replace(old, new, 1)
+def patch_mobile_js(src):
+    if MARKER in src:
+        return src, False
+
+    # 1) 请求头：支持 gatewayKey（只覆盖 x-api-key，不动面板 Authorization）
+    hdr_pat = r's\.apiKey!==void 0&&\((\w+)\["x-api-key"\]=s\.apiKey,(\w+)\.Authorization=`Bearer \$\{s\.apiKey\}`\)'
+    m_hdr = unique_re(hdr_pat, src, "Op headers")
+    hvar = m_hdr.group(1)
+    src = src[:m_hdr.end()] + f',s.gatewayKey!==void 0&&({hvar}["x-api-key"]=s.gatewayKey)' + src[m_hdr.end():]
+
+    # 2) 401 invalid_api_key 时若已指定 gatewayKey，不触发全局跳 Key 页
+    m_401 = unique_re(r's\.apiKey===void 0&&(\w+)\?\.\("key"\)', src, "Op 401 redirect")
+    old_401 = m_401.group(0)
+    new_401 = f's.apiKey===void 0&&s.gatewayKey===void 0&&{m_401.group(1)}?.("key")'
+    src = src[:m_401.start()] + new_401 + src[m_401.end():]
+
+    # 3) /api/models/test 封装函数支持第 3 个参数 gatewayKey
+    m_tfn = unique_re(
+        r'function (\w+)\(n,s\)\{return (\w+)\("/api/models/test",\{method:"POST",body:n,signal:s\}\)\}',
+        src, "models/test helper"
+    )
+    tfn_name, ye_name = m_tfn.group(1), m_tfn.group(2)
+    new_tfn = (
+        f'function {tfn_name}(n,s,o){{return {ye_name}("/api/models/test",'
+        '{method:"POST",body:n,signal:s,...o?{gatewayKey:o}:{}})}'
+    )
+    src = src[:m_tfn.start()] + new_tfn + src[m_tfn.end():]
+
+    # 4) 测试弹窗微创注入
+    m_modal = unique_re(
+        r'function (\w+)\(\{model:([a-zA-Z_$]+),onClose:([a-zA-Z_$]+)\}\)\{',
+        src, "test modal start"
+    )
+    mv_name = m_modal.group(2)
+    start = m_modal.start()
+    nxt = re.search(r'function [A-Za-z_$][\w$]*\(', src[start + 10:])
+    if not nxt:
+        sys.exit("弹窗函数之后找不到下一个函数边界，停止打补丁")
+    end = start + 10 + nxt.start()
+    mod = src[start:end]
+    if not mod.endswith("})}"):
+        sys.exit(f"弹窗函数结尾异常（{mod[-30:]}），停止打补丁")
+    if 'title:"在线模型连通测试"' not in mod:
+        sys.exit("定位到的弹窗函数不含「在线模型连通测试」，停止打补丁")
+
+    # 弹窗内部依赖的标识符全部现场从原文提取
+    a_var = consistent_var(r'(\w+)\.jsx\("textarea",\{className:"fc-textarea"', mod, "jsx var")
+    r_var = consistent_var(r'(\w+)\.useState\(', mod, "React var")
+    st_var = unique_re(r'return \w+\.jsxs\((\w+),\{open:!0,title:"在线模型连通测试"', mod, "sheet var").group(1)
+    toast_var = consistent_var(r'(\w+)\.toast\("图片编辑需要至少选择 1 张参考图"', mod, "toast var")
+    picker_var = consistent_var(r'jsx\((\w+),\{open:\w+,title:"选择目标模型"', src, "picker component")
+
+    # 4a. 发送按钮在无选中 Key 时禁用
+    mb = unique_re(r'className:"fc-btn is-primary",disabled:([^,]+),onClick', mod, "primary send button")
+    mod = mod[:mb.start()] + f'className:"fc-btn is-primary",disabled:({mb.group(1)}||!agSelected),onClick' + mod[mb.end():]
+
+    # 4b. 在提示词 textarea 前插入 API Key 选择 UI
+    ta_anchor = a_var + '.jsx("textarea",{className:"fc-textarea"'
+    ta_pos = unique_re(re.escape(ta_anchor), mod, "textarea anchor").start()
+    ui_block = (
+        KEY_UI_TMPL.replace("__A__", a_var)
+        .replace("__PICKER__", picker_var)
+        .replace("\n", "")
+    )
+    mod = mod[:ta_pos] + ui_block + mod[ta_pos:]
+
+    # 4c. 在测试请求调用上追加第 3 个参数（所选 Key 的密钥）
+    mod = insert_call_third_arg(mod, f"await {tfn_name}(", ",void 0,agSelected.key", "test request call")
+
+    # 4d. 在发送 async 函数最开头注入 Key 校验（在任何 loading 置 true 之前）
+    mh = unique_re(r'\w+=async\(\)=>\{if\(', mod, "send async handler")
+    guard = (
+        f'if(!agSelected){{{toast_var}.toast("请先选择一把已启用的 API Key","danger");return}}'
+        f'if(!agFits(agSelected)){{{toast_var}.toast("所选 Key 未授权当前模型或提供商，请换一把 Key","danger");return}}'
+    )
+    insert_pos = mh.end() - len("if(")  # 把 guard 放到 `{` 与 `if(` 之间
+    mod = mod[:insert_pos] + guard + mod[insert_pos:]
+
+    # 4e. 在弹窗 return 前插入 Hooks / 状态
+    ret_anchor = f'return {a_var}.jsxs({st_var},{{open:!0,title:"在线模型连通测试"'
+    ret_pos = unique_re(re.escape(ret_anchor), mod, "modal return anchor").start()
+    pre_js = (
+        f'/*{MARKER}*/'
+        + PRE_RETURN_TMPL
+        .replace("__R__", r_var)
+        .replace("__MV__", mv_name)
+        .replace("__YE__", ye_name)
+        .replace("__STORE__", STORE_KEY)
+    )
+    # 压缩换行（保持 // 行注释不存在，模板里只有 /* */ 块注释）
+    pre_js = " ".join(line.strip() for line in pre_js.splitlines())
+    mod = mod[:ret_pos] + pre_js + mod[ret_pos:]
+
+    src = src[:start] + mod + src[end:]
+    return src, True
 
 
 def patch_file(path):
     with open(path, "r", encoding="utf-8") as f:
         src = f.read()
 
-    if MARKER in src:
+    out, changed = patch_mobile_js(src)
+    if not changed:
         print(f"已包含补丁标记，跳过: {path}")
         return False
 
-    src = replace_once(src, ANCHOR_OP_HEADERS_OLD, ANCHOR_OP_HEADERS_NEW, "Op headers")
-    src = replace_once(src, ANCHOR_OP_401_OLD, ANCHOR_OP_401_NEW, "Op 401 redirect")
-    src = replace_once(src, ANCHOR_NJ_OLD, ANCHOR_NJ_NEW, "Nj")
-
-    if src.count(RK_START) != 1 or src.count(RK_END) != 1:
-        sys.exit("rk/ok 函数边界锚点数量异常，停止打补丁")
-    i = src.index(RK_START)
-    j = src.index(RK_END)
-    if j <= i:
-        sys.exit("rk 与 ok 边界顺序异常")
-    src = src[:i] + NEW_RK + src[j:]
-
     node = shutil.which("node")
     if node:
-        # 语法校验：先写临时文件用 node --check 验证（node --check 支持 ESM/脚本语法）
         tmp_check = path + ".patch-check.mjs"
         try:
             with open(tmp_check, "w", encoding="utf-8") as f:
-                f.write(src)
+                f.write(out)
             subprocess.run([node, "--check", tmp_check], check=True)
         finally:
             if os.path.exists(tmp_check):
                 os.remove(tmp_check)
 
     with open(path, "w", encoding="utf-8") as f:
-        f.write(src)
-    print(f"手机面板测试 Key 补丁已写入: {path}（{len(src)} 字符）")
+        f.write(out)
+    print(f"手机面板测试 Key 补丁已写入: {path}（{len(out)} 字符）")
     return True
 
 
