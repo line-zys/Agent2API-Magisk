@@ -45,11 +45,7 @@ OFF="$WORK/update.off"
 VERF="$WORK/upstream.version"
 CONF="$WORK/update.conf"
 
-# 时区：指向模块自带的 tzfile。文件缺失时**不要**导出 —— 指到不存在的路径会让
-# bionic/glibc 回落 UTC，04:00 实际变成北京时间 12:00，而 update.conf 里写的还是 04:00。
-if [ -f "$MODDIR/zoneinfo/Asia/Shanghai" ]; then
-    export TZ="$MODDIR/zoneinfo/Asia/Shanghai"
-fi
+ag2a_tz_shell      # 壳里的 date 用 bionic，不能喂文件路径（否则日志差 8 小时）
 
 # ---- 基础工具 ----
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -73,7 +69,10 @@ fi
 
 say() {
     _t=$(date '+%Y-%m-%d %H:%M:%S')
-    printf '%s %s\n' "$_t" "$*"
+    # ⚠ 必须走 stderr：release_info / pick_tag 的 stdout 会被 `$(...)` 捕获当返回值用，
+    #    日志一旦混进 stdout，_tag 就变成「日志行 + 版本号」的多行垃圾，拼出来的下载 URL
+    #    非法、curl 立刻报错 —— 现象是每个源都不到 1 秒就「连不上」，看着像断网。
+    printf '%s %s\n' "$_t" "$*" >&2
     printf '%s %s\n' "$_t" "$*" >> "$LOG" 2>/dev/null
 }
 mark() { printf '%s %s\n' "$(date '+%m-%d %H:%M')" "$*" > "$STATUS" 2>/dev/null; }
@@ -86,6 +85,23 @@ sha_of() {
     esac
 }
 
+# 下载期间持 wake lock：凌晨 tick 时设备在 Doze，一 suspend 网络请求就整批失败
+# （2026-11-28 04:00 实测：三个源各不到 1 秒全挂，几小时后手动跑同样的命令立刻成功）。
+# 成对使用、显式释放：不用 trap，某些 sh 不支持 EXIT 陷阱，漏释放会一直攥着不让睡。
+WL=/sys/power/wake_lock
+WU=/sys/power/wake_unlock
+_WL_HELD=""
+hold_wake() {
+    [ -n "$_WL_HELD" ] && return 0
+    [ -w "$WL" ] || return 0
+    printf 'ag2a-update\n' > "$WL" 2>/dev/null && _WL_HELD=1
+}
+release_wake() {
+    [ -n "$_WL_HELD" ] || return 0
+    printf 'ag2a-update\n' > "$WU" 2>/dev/null
+    _WL_HELD=""
+}
+
 # 下载：curl -> busybox wget -> wget。GitHub 会 302 到 objects.githubusercontent.com，必须跟。
 # $3 非空时带 Authorization（API 吃更高限流；资产走 302 不需要）
 # $4 = 最长秒数（默认 900）；$5 非空时启用慢速放弃（<8KB/s 持续 30 秒就掐掉换源）
@@ -95,6 +111,9 @@ fetch() {
     if have curl; then
         _cs="--connect-timeout 20 --max-time $_t"
         [ -n "$_sl" ] && _cs="$_cs --speed-limit 8192 --speed-time 30"
+        # 瞬时抖动（DNS 失败、连接被重置、5xx）自动重试：凌晨那次就是三个源各不到 1 秒全挂，
+        # 不重试的话一次抖动要等到第二天。--retry-all-errors 需要 curl ≥ 7.71（Android 8.8 支持）。
+        _cs="$_cs --retry 3 --retry-delay 5 --retry-all-errors"
         if [ -n "$_h" ]; then
             curl -fsSL $_cs -H "Authorization: Bearer $_h" -o "$_o" "$_u" && return 0
         else
@@ -277,6 +296,8 @@ sources() {
 
 fetch_asset() {
     _url=$1; _out=$2; _want=$3
+    _fa_rc=1
+    hold_wake               # 整个「多源试下载」期间不许睡
     for _p in $(sources); do
         if [ -n "$_p" ]; then
             _u="${_p%/}/$_url"
@@ -298,16 +319,16 @@ fetch_asset() {
                 #    要么显式打开 AG2A_UPDATE_ALLOW_UNVERIFIED=1 自己承担。
                 if [ "${AG2A_UPDATE_ALLOW_UNVERIFIED:-0}" = "1" ]; then
                     say "  ⚠ 没有官方摘要可比（AG2A_UPDATE_ALLOW_UNVERIFIED=1），接受该源"
-                    return 0
+                    _fa_rc=0; break
                 fi
                 say "  ✗ 拿不到官方 sha256（API 不可达，或该 release 没有 digest），拒绝安装"
                 rm -f "$_out"
-                return 2
+                _fa_rc=2; break
             fi
             _got=$(sha_of "$_out")
             if [ "$_got" = "$_want" ]; then
                 say "  sha256 校验通过"
-                return 0
+                _fa_rc=0; break
             fi
             say "  校验不符（得 $_got），换下一个源"
             rm -f "$_out"
@@ -315,7 +336,8 @@ fetch_asset() {
             say "  连不上/超时，换下一个源"
         fi
     done
-    return 1
+    release_wake
+    return "$_fa_rc"
 }
 
 # ELF 必须是 aarch64（防上游误传 amd64 把模块跑废）
@@ -354,9 +376,10 @@ check_once() {
     [ -n "$_chan" ] || _chan="${AG2A_UPDATE_CHANNEL:-beta}"
     say "检查更新（$REPOS，通道 $_chan）"
     _info=$(release_info) || { say "所有仓库都取不到 release（被封/网络不通）"; mark "失败：取 release 失败"; return 1; }
-    _hit=$(printf '%s' "$_info" | cut -f1)
-    _tag=$(printf '%s' "$_info" | cut -f2)
-    _want=$(printf '%s' "$_info" | cut -f3)
+    # 只认最后一行、去掉所有空白：即便将来有东西误打到 stdout，也不会把 URL 拼坏
+    _hit=$(printf '%s\n' "$_info" | cut -f1 | tail -n1 | tr -d ' \r\n')
+    _tag=$(printf '%s\n' "$_info" | cut -f2 | tail -n1 | tr -d ' \r\n')
+    _want=$(printf '%s\n' "$_info" | cut -f3 | tail -n1 | tr -d ' \r\n')
     [ -n "$_tag" ] || { say "release 里没有 tag"; mark "失败：无 tag"; return 1; }
     say "命中仓库 $_hit → $_tag"
 
