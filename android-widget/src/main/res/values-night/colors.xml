@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设计 token：fc 系列（dark） -->
+<resources>
+    <color name="w_page">#0F1013</color>
+    <color name="w_card">#212328</color>
+    <color name="w_block">#2E3138</color>
+    <color name="w_inset">#3C3F48</color>
+    <color name="w_text">#F1F3F7</color>
+    <color name="w_text_secondary">#A7AFBE</color>
+    <color name="w_text_tertiary">#737B8C</color>
+    <color name="w_divider">#1AF1F3F7</color>
+    <color name="w_primary">#60A5FA</color>
+    <color name="w_on_primary">#081426</color>
+    <color name="w_primary_soft">#2960A5FA</color>
+    <color name="w_success">#4ADE80</color>
+    <color name="w_warning">#FBBF24</color>
+    <color name="w_danger">#F87171</color>
+</resources>

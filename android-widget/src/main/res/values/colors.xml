@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设计 token 取自手机面板 mobile.css 的 fc 系列（light） -->
+<resources>
+    <color name="w_page">#EEF0F4</color>
+    <color name="w_card">#FAFBFC</color>
+    <color name="w_block">#EEF0F4</color>
+    <color name="w_inset">#E2E5EC</color>
+    <color name="w_text">#14171C</color>
+    <color name="w_text_secondary">#525967</color>
+    <color name="w_text_tertiary">#848C9C</color>
+    <color name="w_divider">#1714171C</color>
+    <color name="w_primary">#2563EB</color>
+    <color name="w_on_primary">#FFFFFF</color>
+    <color name="w_primary_soft">#1C2563EB</color>
+    <color name="w_success">#16A34A</color>
+    <color name="w_warning">#D97706</color>
+    <color name="w_danger">#DC2626</color>
+</resources>
