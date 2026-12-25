@@ -1,0 +1,63 @@
+name: android-widget
+
+# 独立出 Android 桌面 Widget 伴生 APK（与 Magisk 模块 build.yml 完全分离，互不影响）。
+# 手动触发，或改动 android-widget/ 时自动触发。产物：debug APK（artifact + Release 资产）。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-widget/**'
+      - '.github/workflows/android-widget.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-widget-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK (platform 35 / build-tools 34)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;34.0.0 platform-tools'
+
+      - name: Build debug APK (Gradle 8.7)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          build-root-directory: android-widget
+          arguments: assembleDebug --no-daemon --console=plain
+
+      - name: Collect APK
+        run: |
+          mkdir -p android-widget/dist
+          cp android-widget/build/outputs/apk/debug/*.apk android-widget/dist/agent2api-widget-debug.apk
+          ls -la android-widget/dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-widget-debug
+          path: android-widget/dist/agent2api-widget-debug.apk
+          if-no-files-found: error
+
+      - name: Attach APK to dev release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: widget-dev
+          name: 'Widget 开发版（自动构建）'
+          prerelease: true
+          files: android-widget/dist/agent2api-widget-debug.apk
+          fail_on_unmatched_files: true
