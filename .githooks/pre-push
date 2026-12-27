@@ -1,13 +1,66 @@
-#!/usr/bin/env bash
-# 只允许推送到 origin（当前账号的 fork）。
-# pre-push hook 参数：$1 = remote name, $2 = remote url
-set -euo pipefail
+#!/bin/sh
+# Guard pushes in this repository: allow only remote "origin" pointing to
+# the user's own GitHub fork (owner: line-zys, repo: Agent2API-Magisk).
+set -eu
 
 remote="${1:-}"
+url="${2:-}"
+allowed_owner="line-zys"
+allowed_repo="agent2api-magisk"
 
-if [ "$remote" != "origin" ]; then
-  echo "ERROR: pre-push 拒绝推送：目标 remote 是 '${remote:-<empty>}'，只允许推送到 origin。" >&2
+deny() {
+  echo "pre-push: BLOCKED: $1" >&2
+  echo "pre-push: only pushing to your own fork (origin: line-zys/Agent2API-Magisk) is allowed." >&2
   exit 1
-fi
+}
+
+[ "$remote" = "origin" ] || deny "remote '${remote}' is not 'origin'"
+[ -n "$url" ] || deny "empty remote URL"
+
+while [ "${url%/}" != "$url" ]; do url="${url%/}"; done
+
+case "$url" in
+  *://*)
+    rest="${url#*://}"
+    authority="${rest%%/*}"
+    path="${rest#*/}"
+    host="${authority##*@}"
+    host="${host%%:*}"
+    ;;
+  *:*)
+    # scp-like URL: [user@]host:owner/repo
+    authority="${url%%:*}"
+    path="${url#*:}"
+    host="${authority##*@}"
+    ;;
+  *)
+    deny "unsupported remote URL: $url"
+    ;;
+esac
+
+host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+[ "$host" = "github.com" ] || [ "$host" = "www.github.com" ] || deny "remote host '${host}' is not github.com"
+
+path="${path#/}"
+while [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+path="${path%.git}"
+
+case "$path" in
+  */*) ;;
+  *) deny "invalid repository path in URL: $url" ;;
+esac
+
+owner="${path%%/*}"
+rest="${path#*/}"
+[ -n "$owner" ] && [ -n "$rest" ] || deny "invalid repository path in URL: $url"
+case "$rest" in
+  */*) deny "unexpected extra path segments in URL: $url" ;;
+esac
+
+owner=$(printf '%s' "$owner" | tr 'A-Z' 'a-z')
+repo=$(printf '%s' "$rest" | tr 'A-Z' 'a-z')
+
+[ "$owner" = "$allowed_owner" ] || deny "owner '${owner}' is not your fork owner '${allowed_owner}' ($url)"
+[ "$repo" = "$allowed_repo" ] || deny "repository '${repo}' is not 'Agent2API-Magisk' ($url)"
 
 exit 0
