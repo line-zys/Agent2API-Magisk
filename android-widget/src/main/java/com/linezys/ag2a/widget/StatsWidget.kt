@@ -3,8 +3,6 @@ package com.linezys.ag2a.widget
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
@@ -21,22 +19,25 @@ enum class WidgetStyle { MINI, WIDE, FULL }
 
 /**
  * 三个独立桌面小组件共用同一份缓存与刷新：
- * - MINI 2x2：超大字号 Token / 费用
- * - WIDE 4x2：KPI + 模型用量分布
- * - FULL 4x4：完整看板，含环形用量分布、模型列表、趋势（可拉宽到 6 列）
+ * - MINI 2x2：iOS 小组件式大字号 Token / 费用速览
+ * - WIDE 4x2：主指标 + 模型分布；拉高/拉宽后自动补趋势、分段区间控件
+ * - FULL 4x4：完整看板，含环图分布、统计条、趋势（可拉高到 6x4）
+ *
+ * 统一使用 SizeMode.Exact：直接拿到桌面真实尺寸，避免 Responsive 预设尺寸被拉伸后底部留白。
  */
 abstract class BaseStatsWidget(
     private val style: WidgetStyle,
 ) : GlanceAppWidget() {
 
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = WidgetStateStore.readState(context)
         val slices: List<UsageSlice> = UsageSlices.build(state, 5)
         val donut: Bitmap? = if (
-            style != WidgetStyle.MINI &&
+            style == WidgetStyle.FULL &&
             state.configured &&
-            !state.needLogin &&
-            slices.isNotEmpty()
+            !state.needLogin
         ) {
             DonutRenderer.render(context, slices)
         } else {
@@ -48,41 +49,14 @@ abstract class BaseStatsWidget(
     }
 }
 
-/** 看板 4x4（可拉宽到 6x4）。 */
-class StatsWidget : BaseStatsWidget(WidgetStyle.FULL) {
-    override val sizeMode: SizeMode = SizeMode.Responsive(
-        setOf(
-            DpSize(220.dp, 220.dp), // 4x4
-            DpSize(280.dp, 280.dp), // 4x4 大屏
-            DpSize(330.dp, 240.dp), // 6x3
-            DpSize(350.dp, 340.dp), // 6x4
-            DpSize(350.dp, 410.dp), // 6x4 高屏
-        )
-    )
-}
+/** 看板 4x4（可拉到 6x4 / 加高）。 */
+class StatsWidget : BaseStatsWidget(WidgetStyle.FULL)
 
 /** 迷你 2x2：大字 Token + 预估费用。 */
-class MiniStatsWidget : BaseStatsWidget(WidgetStyle.MINI) {
-    override val sizeMode: SizeMode = SizeMode.Responsive(
-        setOf(
-            DpSize(110.dp, 110.dp),
-            DpSize(140.dp, 140.dp),
-            DpSize(170.dp, 170.dp),
-        )
-    )
-}
+class MiniStatsWidget : BaseStatsWidget(WidgetStyle.MINI)
 
-/** 横向 4x2（可拉宽到 6x2）：KPI + 用量分布条。 */
-class WideStatsWidget : BaseStatsWidget(WidgetStyle.WIDE) {
-    override val sizeMode: SizeMode = SizeMode.Responsive(
-        setOf(
-            DpSize(220.dp, 110.dp),
-            DpSize(280.dp, 120.dp),
-            DpSize(340.dp, 130.dp),
-            DpSize(340.dp, 160.dp),
-        )
-    )
-}
+/** 横向 4x2（可拉到 6x2 / 加高）：主指标 + 模型分布。 */
+class WideStatsWidget : BaseStatsWidget(WidgetStyle.WIDE)
 
 /** 刷新所有类型的桌面小组件。 */
 suspend fun updateAllWidgets(context: Context) {

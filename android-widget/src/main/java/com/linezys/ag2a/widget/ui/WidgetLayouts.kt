@@ -13,6 +13,8 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
+import androidx.glance.action.Action
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.action.actionRunCallback
@@ -37,19 +39,26 @@ import androidx.glance.unit.ColorProvider
 import com.linezys.ag2a.widget.ConfigActivity
 import com.linezys.ag2a.widget.CycleRangeCallback
 import com.linezys.ag2a.widget.RefreshCallback
+import com.linezys.ag2a.widget.SetRangeCallback
 import com.linezys.ag2a.widget.WidgetStyle
 import com.linezys.ag2a.widget.data.TrendPoint
 import com.linezys.ag2a.widget.data.WidgetState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.floor
+import kotlin.math.min
 
 /**
- * 面向 6x6 桌面的三套小组件：
- * - MINI 2x2：大字号 Token + 预估费用；
- * - WIDE 4x2：KPI + 模型用量分布条；
- * - FULL 4x4/6x4：KPI 卡片 + 环形用量分布 + 模型列表 + Token 趋势。
- * 全部按 LocalSize 自适应字号与区块显隐，拒绝 9sp 小字和底部大面积留白。
+ * iOS 风格三套小组件（适配 6x6 桌面与任意拉伸比例）：
+ * - MINI 2x2：小尺寸里只保留一个主指标（Token）+ 预估费用 + 区间切换；
+ * - WIDE 4x2：主指标 + 模型分布；拉高后自动补趋势与 6 段直达区间控件；
+ * - FULL 4x4：主指标 + 分段区间 + 环图/模型分布；更高时追加统计条与趋势。
+ *
+ * 设计原则（参考 Apple HIG Widgets 与 iOS Stocks/Health 小组件）：
+ * - 统一圆角连续表面 + 石墨玻璃面板，拒绝多层嵌套方块卡片；
+ * - 大号主数字、克制使用强调色（费用/交互），分隔用留白和细线；
+ * - 所有区域都按 LocalSize 精确计算高度，让实际拉伸比例决定信息密度，不留大片空白。
  */
 @Composable
 fun WidgetContent(
@@ -59,59 +68,256 @@ fun WidgetContent(
     donut: Bitmap?,
 ) {
     val context = LocalContext.current
-    val size = LocalSize.current
-    val w = size.width.value
-    val h = size.height.value
-    val layout = chooseLayout(style, w, h)
-    val pad = when (layout) {
-        WidgetStyle.MINI -> if (w < 135f) 10f else 11f
-        WidgetStyle.WIDE -> if (h < 122f) 10f else 12f
-        WidgetStyle.FULL -> if (w < 270f) 11f else 14f
-    }
-    val radius = if (layout == WidgetStyle.MINI) 22.dp else 26.dp
-    val base = GlanceModifier
-        .fillMaxSize()
-        .background(Theme.page)
-        .cornerRadius(radius)
-        .padding(pad.dp)
+    val raw = LocalSize.current
+    val (fallbackW, fallbackH) = fallbackSize(style)
+    val w = if (raw.width.value >= 40f) raw.width.value else fallbackW
+    val h = if (raw.height.value >= 40f) raw.height.value else fallbackH
 
-    when {
-        !state.configured -> {
-            Box(modifier = base, contentAlignment = Alignment.Center) {
-                SetupPrompt(context, layout == WidgetStyle.MINI)
-            }
+    // 极端窄/矮时切换到更合适的布局，避免内容被压扁：
+    // MINI 被横拉或压得很矮时改用 WIDE 横条；FULL 缩小时改用 WIDE；正常比例保持原样式。
+    val layout = when {
+        style == WidgetStyle.MINI ->
+            if (w > h * 1.35f || h < 118f) WidgetStyle.WIDE else WidgetStyle.MINI
+        style == WidgetStyle.FULL && (w < 250f || h < 230f) -> WidgetStyle.WIDE
+        else -> style
+    }
+    val pad = when (layout) {
+        WidgetStyle.MINI -> when {
+            min(w, h) < 130f -> 10f
+            min(w, h) < 150f -> 11f
+            min(w, h) < 170f -> 12f
+            else -> 14f
         }
-        state.needLogin -> {
-            Box(modifier = base, contentAlignment = Alignment.Center) {
-                NeedLoginContent(context, layout == WidgetStyle.MINI)
+        WidgetStyle.WIDE -> if (h < 160f || w < 260f) 11f else 14f
+        WidgetStyle.FULL -> if (w < 300f || h < 280f) 12f else 15f
+    }
+    val radius = (min(w, h) * 0.18f).coerceIn(20f, 30f)
+    val backdrop = WidgetBackdropRenderer.render(context, w, h, radius)
+    val compactPlaceholder = layout == WidgetStyle.MINI || min(w, h) < 150f
+
+    Box(modifier = GlanceModifier.fillMaxSize()) {
+        Image(
+            provider = ImageProvider(backdrop),
+            contentDescription = null,
+            modifier = GlanceModifier.fillMaxSize(),
+        )
+
+        when {
+            !state.configured -> {
+                Box(
+                    modifier = GlanceModifier.fillMaxSize().padding(pad.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SetupPrompt(context, compactPlaceholder)
+                }
             }
-        }
-        state.loading && state.lastUpdated == 0L && state.error == null -> {
-            Box(modifier = base, contentAlignment = Alignment.Center) {
-                LoadingContent(layout == WidgetStyle.MINI)
+            state.needLogin -> {
+                Box(
+                    modifier = GlanceModifier.fillMaxSize().padding(pad.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NeedLoginContent(context, compactPlaceholder)
+                }
             }
-        }
-        else -> {
-            val openPanel = actionStartActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(state.baseUrl.trimEnd('/') + "/"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            Box(modifier = base.clickable(openPanel)) {
-                when (layout) {
-                    WidgetStyle.MINI -> MiniBody(state, w, h)
-                    WidgetStyle.WIDE -> WideBody(state, w, h, slices, pad)
-                    WidgetStyle.FULL -> FullBody(state, w, h, slices, donut, pad)
+            state.loading && state.lastUpdated == 0L && state.error == null -> {
+                Box(
+                    modifier = GlanceModifier.fillMaxSize().padding(pad.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LoadingContent(compactPlaceholder)
+                }
+            }
+            else -> {
+                val openPanel = actionStartActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(state.baseUrl.trimEnd('/') + "/"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .clickable(openPanel)
+                        .padding(pad.dp)
+                ) {
+                    val contentW = (w - 2f * pad).coerceAtLeast(80f)
+                    val contentH = (h - 2f * pad).coerceAtLeast(50f)
+                    when (layout) {
+                        WidgetStyle.MINI -> MiniBody(state, contentW, contentH)
+                        WidgetStyle.WIDE -> WideBody(state, contentW, contentH, slices)
+                        WidgetStyle.FULL -> FullBody(state, contentW, contentH, slices, donut)
+                    }
                 }
             }
         }
     }
 }
 
-private fun chooseLayout(style: WidgetStyle, w: Float, h: Float): WidgetStyle = when {
-    style == WidgetStyle.MINI -> WidgetStyle.MINI
-    h < 185f -> WidgetStyle.WIDE
-    w < 185f -> WidgetStyle.MINI
-    else -> WidgetStyle.FULL
+private fun fallbackSize(style: WidgetStyle): Pair<Float, Float> = when (style) {
+    WidgetStyle.MINI -> 140f to 140f
+    WidgetStyle.WIDE -> 300f to 150f
+    WidgetStyle.FULL -> 320f to 320f
+}
+
+// ---------------------------------------------------------------------------
+// 公共小部件
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun BrandMark(fontSp: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = GlanceModifier
+                .size(6.dp)
+                .background(Theme.accent)
+                .cornerRadius(3.dp)
+        ) {}
+        Spacer(GlanceModifier.width(5.dp))
+        Text(
+            "Agent2API",
+            style = TextStyle(
+                color = Theme.textSecondary,
+                fontSize = fontSp.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun RefreshButton(state: WidgetState, sizeDp: Int, fontSp: Int) {
+    Box(
+        modifier = GlanceModifier
+            .size(sizeDp.dp)
+            .background(Theme.glassStrong)
+            .cornerRadius((sizeDp / 2f).dp)
+            .clickable(actionRunCallback<RefreshCallback>()),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (state.loading) {
+            CircularProgressIndicator(
+                modifier = GlanceModifier.size((sizeDp * 0.46f).dp),
+                color = Theme.accent,
+            )
+        } else {
+            Text(
+                "↻",
+                style = TextStyle(
+                    color = Theme.accent,
+                    fontSize = fontSp.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** 小尺寸区间标签：点击在 6 个区间之间循环切换（MINI 与紧凑 WIDE 复用）。 */
+@Composable
+private fun RangeChip(state: WidgetState) {
+    Box(
+        modifier = GlanceModifier
+            .background(Theme.glass)
+            .cornerRadius(9.dp)
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+            .clickable(actionRunCallback<CycleRangeCallback>()),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "${shortRangeLabel(state.rangeKey)} ⇄",
+            style = TextStyle(
+                color = Theme.accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+private val SEGMENTS = listOf(
+    "today" to "今天",
+    "yesterday" to "昨天",
+    "7" to "7天",
+    "30" to "30天",
+    "month" to "本月",
+    "all" to "全部",
+)
+
+/** iOS 分段控件：6 个统计区间单次点击直达，当前区间高亮为白色/半透明胶囊。 */
+@Composable
+private fun RangeSegments(
+    state: WidgetState,
+    heightDp: Dp,
+    fontSp: Int,
+    modifier: GlanceModifier = GlanceModifier.fillMaxWidth(),
+) {
+    val innerH = (heightDp.value - 4f).coerceAtLeast(16f)
+    Box(
+        modifier = modifier
+            .height(heightDp)
+            .background(Theme.inset)
+            .cornerRadius((heightDp.value / 2f).dp)
+            .padding(2.dp)
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(innerH.dp),
+        ) {
+            SEGMENTS.forEach { (key, label) ->
+                val selected = state.rangeKey == key
+                var seg = GlanceModifier
+                    .defaultWeight()
+                    .height(innerH.dp)
+                    .cornerRadius((innerH / 2f).dp)
+                if (selected) seg = seg.background(Theme.segmentActive)
+                seg = seg.clickable(
+                    actionRunCallback<SetRangeCallback>(
+                        actionParametersOf(SetRangeCallback.KEY_RANGE to key)
+                    )
+                )
+                Box(modifier = seg, contentAlignment = Alignment.Center) {
+                    Text(
+                        label,
+                        style = TextStyle(
+                            color = if (selected) Theme.segmentActiveText else Theme.textSecondary,
+                            fontSize = fontSp.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassCard(
+    modifier: GlanceModifier,
+    cornerDp: Int,
+    padH: Dp,
+    padV: Dp,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .background(Theme.glass)
+            .cornerRadius(cornerDp.dp)
+            .padding(horizontal = padH, vertical = padV)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SparklineView(points: List<TrendPoint>, widthDp: Float, heightDp: Float) {
+    val context = LocalContext.current
+    val bitmap = SparklineRenderer.render(context, points, widthDp, heightDp)
+    Image(
+        provider = ImageProvider(bitmap),
+        contentDescription = "Token 趋势",
+        modifier = GlanceModifier.width(widthDp.dp).height(heightDp.dp),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -120,25 +326,44 @@ private fun chooseLayout(style: WidgetStyle, w: Float, h: Float): WidgetStyle = 
 
 @Composable
 private fun SetupPrompt(context: Context, compact: Boolean) {
-    val titleSp = if (compact) 11 else 15
-    val subSp = if (compact) 9 else 11
-    val btnSp = if (compact) 10 else 12
+    val markSize = if (compact) 24 else 34
+    val titleSp = if (compact) 13 else 18
+    val subSp = if (compact) 10 else 12
+    val btnSp = if (compact) 11 else 13
     Column(
         modifier = GlanceModifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(
+            modifier = GlanceModifier
+                .size(markSize.dp)
+                .background(Theme.accent)
+                .cornerRadius((markSize * 0.3f).dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "A2",
+                style = TextStyle(
+                    color = Theme.onPrimary,
+                    fontSize = if (compact) 9.sp else 12.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
+            )
+        }
+        Spacer(GlanceModifier.height(if (compact) 5.dp else 8.dp))
         Text(
             "Agent2API",
             style = TextStyle(color = Theme.text, fontSize = titleSp.sp, fontWeight = FontWeight.Bold),
             maxLines = 1,
         )
-        Spacer(GlanceModifier.height(if (compact) 2.dp else 4.dp))
+        Spacer(GlanceModifier.height(2.dp))
         Text(
-            if (compact) "尚未配置" else "尚未连接本机网关",
+            if (compact) "连接网关查看用量" else "连接本机网关，查看实时用量",
             style = TextStyle(color = Theme.textSecondary, fontSize = subSp.sp),
             maxLines = 1,
         )
-        Spacer(GlanceModifier.height(if (compact) 5.dp else 9.dp))
+        Spacer(GlanceModifier.height(if (compact) 6.dp else 10.dp))
         PillButton(
             text = "去配置",
             fontSp = btnSp,
@@ -152,9 +377,9 @@ private fun SetupPrompt(context: Context, compact: Boolean) {
 
 @Composable
 private fun NeedLoginContent(context: Context, compact: Boolean) {
-    val titleSp = if (compact) 11 else 15
-    val subSp = if (compact) 9 else 11
-    val btnSp = if (compact) 10 else 12
+    val titleSp = if (compact) 13 else 18
+    val subSp = if (compact) 10 else 12
+    val btnSp = if (compact) 11 else 13
     Column(
         modifier = GlanceModifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -164,13 +389,13 @@ private fun NeedLoginContent(context: Context, compact: Boolean) {
             style = TextStyle(color = Theme.text, fontSize = titleSp.sp, fontWeight = FontWeight.Bold),
             maxLines = 1,
         )
-        Spacer(GlanceModifier.height(if (compact) 2.dp else 4.dp))
+        Spacer(GlanceModifier.height(2.dp))
         Text(
             "请重新登录面板",
             style = TextStyle(color = Theme.textSecondary, fontSize = subSp.sp),
             maxLines = 1,
         )
-        Spacer(GlanceModifier.height(if (compact) 5.dp else 9.dp))
+        Spacer(GlanceModifier.height(if (compact) 6.dp else 10.dp))
         PillButton(
             text = if (compact) "重新登录" else "重新登录面板",
             fontSp = btnSp,
@@ -186,127 +411,78 @@ private fun NeedLoginContent(context: Context, compact: Boolean) {
 private fun LoadingContent(compact: Boolean) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator(
-            modifier = GlanceModifier.size(if (compact) 18.dp else 24.dp),
-            color = Theme.primary,
+            modifier = GlanceModifier.size(if (compact) 20.dp else 28.dp),
+            color = Theme.accent,
         )
         Spacer(GlanceModifier.height(if (compact) 4.dp else 6.dp))
         Text(
             "加载中…",
-            style = TextStyle(color = Theme.textSecondary, fontSize = if (compact) 9.sp else 11.sp),
+            style = TextStyle(
+                color = Theme.textSecondary,
+                fontSize = if (compact) 10.sp else 12.sp,
+            ),
             maxLines = 1,
         )
     }
 }
 
 // ---------------------------------------------------------------------------
-// 公共头部
+// MINI 2x2：单一主指标 + 区间/请求
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun Header(
-    state: WidgetState,
-    titleSp: Int,
-    chipSp: Int,
-    refreshSize: Dp,
-    refreshFontSp: Int,
-    showChip: Boolean,
-) {
-    Row(
-        modifier = GlanceModifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "Agent2API",
-            style = TextStyle(color = Theme.text, fontSize = titleSp.sp, fontWeight = FontWeight.Bold),
-            maxLines = 1,
-        )
-        if (showChip) {
-            Spacer(GlanceModifier.width(5.dp))
-            Box(
-                modifier = GlanceModifier
-                    .background(Theme.primarySoft)
-                    .cornerRadius(9.dp)
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-                    .clickable(actionRunCallback<CycleRangeCallback>()),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    state.rangeLabel,
-                    style = TextStyle(color = Theme.primary, fontSize = chipSp.sp, fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                )
-            }
-        }
-        Spacer(GlanceModifier.defaultWeight())
-        Box(
-            modifier = GlanceModifier
-                .size(refreshSize)
-                .background(Theme.primarySoft)
-                .cornerRadius((refreshSize.value / 2f).dp)
-                .clickable(actionRunCallback<RefreshCallback>()),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (state.loading) {
-                CircularProgressIndicator(
-                    modifier = GlanceModifier.size((refreshSize.value * 0.55f).dp),
-                    color = Theme.primary,
-                )
-            } else {
-                Text(
-                    "↻",
-                    style = TextStyle(
-                        color = Theme.primary,
-                        fontSize = refreshFontSp.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 1,
-                )
-            }
-        }
+private fun MiniBody(state: WidgetState, contentW: Float, contentH: Float) {
+    val tightW = contentW < 120f
+    val labelSp = if (tightW) 10 else 11
+    val refreshSize = if (tightW) 20 else 22
+    val tokenText = CostFormatter.compact(state.tokens)
+    val heroBase = when {
+        contentW >= 170f -> 40
+        contentW >= 140f -> 34
+        contentW >= 120f -> 30
+        else -> 27
     }
-}
-
-// ---------------------------------------------------------------------------
-// MINI 2x2
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun MiniBody(state: WidgetState, w: Float, h: Float) {
-    val tight = w < 130f || h < 125f
-    val heroSp = when {
-        tight -> 25
-        w >= 165f -> 34
-        w >= 140f -> 30
-        else -> 26
+    val heroSp = fitHeroSize(heroBase, tokenText)
+    val costSp = when {
+        contentW >= 150f -> 16
+        contentW >= 120f -> 14
+        else -> 13
     }
-    val costSp = if (tight) 14 else if (w >= 150f) 18 else 16
-    val labelSp = if (tight) 9 else if (w >= 140f) 10 else 9
-    val footerSp = if (tight) 9 else if (w >= 140f) 10 else 9
+    val showSpark = state.trend.size > 1 && contentH >= 140f && contentW >= 96f
+    val sparkH = when {
+        contentH >= 200f -> 52f
+        contentH >= 165f -> 40f
+        contentH >= 140f -> 30f
+        else -> 22f
+    }
 
     Column(modifier = GlanceModifier.fillMaxSize()) {
-        Header(
-            state = state,
-            titleSp = if (tight) 10 else if (w >= 140f) 12 else 11,
-            chipSp = 9,
-            refreshSize = if (tight) 20.dp else if (w >= 140f) 24.dp else 22.dp,
-            refreshFontSp = if (tight) 13 else 14,
-            showChip = false,
-        )
-        Spacer(GlanceModifier.height(if (tight) 1.dp else 2.dp))
-        Text(
-            "Token 用量",
-            style = TextStyle(color = Theme.textSecondary, fontSize = labelSp.sp),
-            maxLines = 1,
-        )
-        Text(
-            CostFormatter.compact(state.tokens),
-            style = TextStyle(color = Theme.text, fontSize = heroSp.sp, fontWeight = FontWeight.Bold),
-            maxLines = 1,
-        )
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            BrandMark(if (tightW) 10 else 11)
+            Spacer(GlanceModifier.defaultWeight())
+            RefreshButton(state, refreshSize, if (tightW) 12 else 13)
+        }
+        Spacer(GlanceModifier.defaultWeight(0.12f))
+        Text(
+            "Token 用量",
+            style = TextStyle(
+                color = Theme.textSecondary,
+                fontSize = labelSp.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            maxLines = 1,
+        )
+        Spacer(GlanceModifier.height(1.dp))
+        Text(
+            tokenText,
+            style = TextStyle(color = Theme.text, fontSize = heroSp.sp, fontWeight = FontWeight.Bold),
+            maxLines = 1,
+        )
+        Spacer(GlanceModifier.height(1.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "预估 ",
                 style = TextStyle(color = Theme.textSecondary, fontSize = labelSp.sp),
@@ -314,27 +490,27 @@ private fun MiniBody(state: WidgetState, w: Float, h: Float) {
             )
             Text(
                 CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
-                style = TextStyle(color = Theme.primary, fontSize = costSp.sp, fontWeight = FontWeight.Bold),
+                style = TextStyle(color = Theme.accent, fontSize = costSp.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
             )
         }
-        Spacer(GlanceModifier.defaultWeight())
+        if (showSpark) {
+            Spacer(GlanceModifier.height(4.dp))
+            SparklineView(state.trend, contentW, sparkH)
+        }
+        Spacer(GlanceModifier.defaultWeight(0.22f))
         if (state.error != null) {
-            ErrorLine(state.error, maxChars = if (w < 140f) 15 else 20, fontSp = if (h >= 140f) 10 else 9)
+            ErrorLine(state.error, maxChars = maxCharsFor(contentW, 10), fontSp = 10)
         } else {
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    state.rangeLabel,
-                    style = TextStyle(color = Theme.textTertiary, fontSize = footerSp.sp),
-                    maxLines = 1,
-                )
+                RangeChip(state)
                 Spacer(GlanceModifier.defaultWeight())
                 Text(
-                    "${state.requests} 次",
-                    style = TextStyle(color = Theme.textTertiary, fontSize = footerSp.sp),
+                    "${CostFormatter.compact(state.requests)} 次",
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
                     maxLines = 1,
                 )
             }
@@ -343,515 +519,813 @@ private fun MiniBody(state: WidgetState, w: Float, h: Float) {
 }
 
 // ---------------------------------------------------------------------------
-// WIDE 4x2 / 6x2
+// WIDE 4x2（可拉宽/拉高）
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun WideBody(
-    state: WidgetState,
-    w: Float,
-    h: Float,
-    slices: List<UsageSlice>,
-    pad: Float,
-) {
-    val compact = h < 120f || w < 230f
-    val titleSp = if (compact) 13 else 14
-    val chipSp = if (compact) 9 else 10
-    val refreshSize = if (compact) 24.dp else 28.dp
-    val refreshFont = if (compact) 14 else 16
-    val labelSp = if (compact) 9 else 10
-    val heroSp = when {
-        w >= 300f -> 30
-        compact -> 24
-        else -> 27
+private fun WideBody(state: WidgetState, contentW: Float, contentH: Float, slices: List<UsageSlice>) {
+    when {
+        contentH < 92f -> WideTinyBody(state, contentW)
+        contentH < 122f -> WideCompactBody(state, contentW, contentH, slices)
+        else -> WideRegularBody(state, contentW, contentH, slices)
     }
-    val costSp = if (compact) 15 else 17
-    val rowFont = if (compact) 10 else 11
-    val listTitleSp = if (compact) 9 else 10
-    val trackH = if (compact) 4.dp else 5.dp
-    val maxRows = if (h >= 142f) 3 else 2
-    val contentW = (w - 2f * pad).coerceAtLeast(100f)
-    val gap = 10f
-    val rightW = ((contentW - gap) / 2f).coerceAtLeast(70f)
+}
 
-    Column(modifier = GlanceModifier.fillMaxSize()) {
-        Header(
-            state = state,
-            titleSp = titleSp,
-            chipSp = chipSp,
-            refreshSize = refreshSize,
-            refreshFontSp = refreshFont,
-            showChip = true,
-        )
-        Spacer(GlanceModifier.height(if (compact) 3.dp else 5.dp))
-        Row(
-            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(modifier = GlanceModifier.defaultWeight()) {
+/** 极矮横条（如被压到 1 行高）：单行大数字 + 预估费用 + 区间/刷新，绝不溢出。 */
+@Composable
+private fun WideTinyBody(state: WidgetState, contentW: Float) {
+    val tokenText = CostFormatter.compact(state.tokens)
+    val heroSp = fitHeroSize(if (contentW >= 260f) 28 else 24, tokenText)
+    Row(
+        modifier = GlanceModifier.fillMaxSize(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = GlanceModifier.defaultWeight()) {
+            Text(
+                "Token 用量",
+                style = TextStyle(
+                    color = Theme.textSecondary,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+            Text(
+                tokenText,
+                style = TextStyle(color = Theme.text, fontSize = heroSp.sp, fontWeight = FontWeight.Bold),
+                maxLines = 1,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Token 用量",
-                    style = TextStyle(color = Theme.textSecondary, fontSize = labelSp.sp),
+                    "预估 ",
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 9.sp),
                     maxLines = 1,
                 )
                 Text(
-                    CostFormatter.compact(state.tokens),
+                    CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
+                    style = TextStyle(color = Theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(GlanceModifier.width(6.dp))
+        RangeChip(state)
+        Spacer(GlanceModifier.width(4.dp))
+        RefreshButton(state, 20, 12)
+    }
+}
+
+/** 真正的 4x2 矮横条：主指标 + 模型分布，右侧/底部不堆无用元素。 */
+@Composable
+private fun WideCompactBody(
+    state: WidgetState,
+    contentW: Float,
+    contentH: Float,
+    slices: List<UsageSlice>,
+) {
+    val topbarH = 22f
+    val showFooter = contentH >= 116f
+    val gap = 4f
+    val footerBlock = if (showFooter) 3f + 13f else 0f
+    val bodyH = (contentH - topbarH - gap - footerBlock).coerceAtLeast(36f)
+    val gapX = 9f
+    val leftW = ((contentW - gapX) * 0.40f).coerceAtLeast(62f)
+    val rightW = (contentW - gapX - leftW).coerceAtLeast(52f)
+    val tokenText = CostFormatter.compact(state.tokens)
+    val heroBase = when {
+        contentW >= 280f -> 27
+        contentW >= 240f -> 25
+        else -> 23
+    }
+    val heroSp = fitHeroSize(heroBase, tokenText)
+    val costSp = if (contentW >= 280f) 14 else 13
+
+    Column(modifier = GlanceModifier.fillMaxSize()) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(topbarH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BrandMark(11)
+            Spacer(GlanceModifier.defaultWeight())
+            RangeChip(state)
+            Spacer(GlanceModifier.width(4.dp))
+            RefreshButton(state, 22, 13)
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+        Row(modifier = GlanceModifier.fillMaxWidth().height(bodyH.dp)) {
+            Column(
+                modifier = GlanceModifier.width(leftW.dp).height(bodyH.dp)
+            ) {
+                Text(
+                    "Token 用量",
+                    style = TextStyle(
+                        color = Theme.textSecondary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.height(1.dp))
+                Text(
+                    tokenText,
                     style = TextStyle(color = Theme.text, fontSize = heroSp.sp, fontWeight = FontWeight.Bold),
                     maxLines = 1,
                 )
+                Spacer(GlanceModifier.height(1.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
-                        style = TextStyle(color = Theme.primary, fontSize = costSp.sp, fontWeight = FontWeight.Bold),
+                        "预估 ",
+                        style = TextStyle(color = Theme.textTertiary, fontSize = 9.sp),
                         maxLines = 1,
                     )
-                    Spacer(GlanceModifier.width(4.dp))
                     Text(
-                        "${state.requests} 次",
-                        style = TextStyle(color = Theme.textTertiary, fontSize = labelSp.sp),
+                        CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
+                        style = TextStyle(color = Theme.accent, fontSize = costSp.sp, fontWeight = FontWeight.Bold),
                         maxLines = 1,
                     )
                 }
             }
-            Spacer(GlanceModifier.width(gap.dp))
-            Column(modifier = GlanceModifier.defaultWeight()) {
+            Spacer(GlanceModifier.width(gapX.dp))
+            Column(modifier = GlanceModifier.width(rightW.dp).height(bodyH.dp)) {
                 if (state.error != null) {
-                    ErrorLine(state.error, maxChars = if (w >= 300f) 28 else 18, fontSp = listTitleSp + 1)
+                    ErrorLine(state.error, maxChars = maxCharsFor(rightW, 10), fontSp = 10)
                 } else {
                     Text(
-                        "用量分布",
+                        "模型分布",
                         style = TextStyle(
                             color = Theme.textSecondary,
-                            fontSize = listTitleSp.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
                         ),
                         maxLines = 1,
                     )
-                    Spacer(GlanceModifier.height(3.dp))
-                    UsageList(
-                        slices = slices,
-                        trackWidth = rightW.dp,
-                        maxRows = maxRows,
-                        fontSp = rowFont,
-                        trackHeight = trackH,
-                        emptyText = "暂无用量",
-                    )
                 }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// FULL 4x4 / 6x4
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun FullBody(
-    state: WidgetState,
-    w: Float,
-    h: Float,
-    slices: List<UsageSlice>,
-    donut: Bitmap?,
-    pad: Float,
-) {
-    val contentW = (w - 2f * pad).coerceAtLeast(120f)
-    val contentH = (h - 2f * pad).coerceAtLeast(120f)
-    val wide = contentW >= 280f
-    val rich = contentH >= 262f
-    if (!rich) {
-        CompactFullBody(state, contentW, contentH, slices, donut, wide)
-    } else {
-        RichFullBody(state, contentW, contentH, slices, donut, wide)
-    }
-}
-
-/** 较矮的 4x4：两张大 KPI + 环形分布 + 1~2 行模型 + 页脚。 */
-@Composable
-private fun CompactFullBody(
-    state: WidgetState,
-    contentW: Float,
-    contentH: Float,
-    slices: List<UsageSlice>,
-    donut: Bitmap?,
-    wide: Boolean,
-) {
-    val kpiValueSp = if (wide) 23 else 19
-    val kpiLabelSp = if (wide) 11 else 10
-    val kpiPadV = if (wide) 5 else 4
-    val kpiCardH = kpiLabelSp * 1.25f + 2f + kpiValueSp * 1.25f + kpiPadV * 2f
-    val headerH = 26f
-    val footerH = 14f
-    val middleH = (contentH - headerH - kpiCardH - footerH - 18f - 4f).coerceAtLeast(48f)
-    val donutDp = minOf(middleH - 2f, contentW * if (wide) 0.32f else 0.38f)
-        .coerceIn(54f, 140f)
-    val listWidth = (contentW - donutDp - 10f).coerceAtLeast(70f)
-    val rowFont = if (wide) 12 else 11
-    val listTitleSp = if (wide) 11 else 10
-    val rowBlock = rowFont * 1.25f + 12f
-    val maxRows = ((middleH - (listTitleSp * 1.25f + 4f)) / rowBlock)
-        .toInt()
-        .coerceIn(1, 4)
-    val centerSp = (donutDp * 0.21f).coerceIn(12f, 20f).toInt()
-
-    Column(modifier = GlanceModifier.fillMaxSize()) {
-        Header(
-            state = state,
-            titleSp = if (wide) 15 else 14,
-            chipSp = 10,
-            refreshSize = 26.dp,
-            refreshFontSp = 15,
-            showChip = true,
-        )
-        Spacer(GlanceModifier.height(6.dp))
-        Row(modifier = GlanceModifier.fillMaxWidth()) {
-            KpiCard(
-                label = "Token",
-                value = CostFormatter.compact(state.tokens),
-                modifier = GlanceModifier.defaultWeight(),
-                labelSp = kpiLabelSp,
-                valueSp = kpiValueSp,
-                padV = kpiPadV.dp,
-                padH = 8.dp,
-            )
-            Spacer(GlanceModifier.width(6.dp))
-            KpiCard(
-                label = "预估费用",
-                value = CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
-                modifier = GlanceModifier.defaultWeight(),
-                labelSp = kpiLabelSp,
-                valueSp = (kpiValueSp - 2).coerceAtLeast(15),
-                padV = kpiPadV.dp,
-                padH = 8.dp,
-            )
-        }
-        Spacer(GlanceModifier.height(6.dp))
-        Row(
-            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DonutBlock(
-                state = state,
-                donut = donut,
-                size = donutDp.dp,
-                centerSp = centerSp,
-                subSp = if (donutDp >= 80f) 9 else 8,
-            )
-            Spacer(GlanceModifier.width(10.dp))
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                Text(
-                    "用量分布",
-                    style = TextStyle(
-                        color = Theme.textSecondary,
-                        fontSize = listTitleSp.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 1,
-                )
-                Spacer(GlanceModifier.height(3.dp))
+                Spacer(GlanceModifier.height(2.dp))
                 UsageList(
                     slices = slices,
-                    trackWidth = listWidth.dp,
-                    maxRows = maxRows,
-                    fontSp = rowFont,
-                    trackHeight = 4.dp,
-                    emptyText = "暂无用量数据",
+                    listWidth = rightW,
+                    maxRows = if (bodyH >= 64f) 2 else 1,
+                    fontSp = 10,
+                    trackHeight = 3.dp,
+                    rowGap = 3.dp,
+                    emptyText = "暂无用量",
                 )
             }
         }
-        Spacer(GlanceModifier.height(6.dp))
-        if (state.error != null) {
-            ErrorLine(state.error, maxChars = if (wide) 38 else 24, fontSp = 10)
-        } else {
-            FooterLine(state, fontSp = 10, maxChars = if (wide) 46 else 28)
-        }
-    }
-}
-
-/** 标准/大尺寸看板：四 KPI + 环形分布 + 模型列表 + 趋势 + 页脚。 */
-@Composable
-private fun RichFullBody(
-    state: WidgetState,
-    contentW: Float,
-    contentH: Float,
-    slices: List<UsageSlice>,
-    donut: Bitmap?,
-    wide: Boolean,
-) {
-    val big = contentH >= 300f
-    val kpiSingle = wide && contentH < 300f
-    val headerH = if (big) 30f else 26f
-    val kpiLabelSp = if (big) 11 else 10
-    val kpiValueSp = when {
-        big && wide -> 26
-        big -> 23
-        wide -> 22
-        else -> 19
-    }
-    val kpiPadV = if (big) 7 else 5
-    val kpiCardH = kpiLabelSp * 1.25f + 2f + kpiValueSp * 1.25f + kpiPadV * 2f
-    val kpiTotalH = if (kpiSingle) kpiCardH else kpiCardH * 2f + 5f
-    val footerH = 14f
-    val showTrend = contentH >= 330f
-    val trendH = if (showTrend) (contentH * 0.12f).coerceIn(34f, 54f) else 0f
-    val trendBlockH = if (showTrend) 14f + 2f + trendH + 5f else 0f
-    val middleH = (contentH - headerH - kpiTotalH - footerH - trendBlockH - 21f - 8f)
-        .coerceAtLeast(52f)
-    val donutDp = minOf(middleH - 2f, contentW * if (wide) 0.35f else 0.40f)
-        .coerceIn(60f, 170f)
-    val listWidth = (contentW - donutDp - 12f).coerceAtLeast(76f)
-    val rowFont = if (big && wide) 12 else 11
-    val listTitleSp = if (big) 12 else 11
-    val rowBlock = rowFont * 1.25f + 14f
-    val maxRows = ((middleH - (listTitleSp * 1.25f + 4f)) / rowBlock)
-        .toInt()
-        .coerceIn(1, 5)
-    val centerSp = (donutDp * 0.21f).coerceIn(13f, 24f).toInt()
-    val refreshDp = if (big) 30.dp else 26.dp
-
-    Column(modifier = GlanceModifier.fillMaxSize()) {
-        Header(
-            state = state,
-            titleSp = if (big) 17 else 15,
-            chipSp = if (big) 11 else 10,
-            refreshSize = refreshDp,
-            refreshFontSp = if (big) 17 else 15,
-            showChip = true,
-        )
-        Spacer(GlanceModifier.height(7.dp))
-
-        if (kpiSingle) {
-            Row(modifier = GlanceModifier.fillMaxWidth()) {
-                KpiCard(
-                    label = "请求",
-                    value = CostFormatter.compact(state.requests),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 6.dp,
-                )
-                Spacer(GlanceModifier.width(5.dp))
-                KpiCard(
-                    label = "Token",
-                    value = CostFormatter.compact(state.tokens),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 6.dp,
-                )
-                Spacer(GlanceModifier.width(5.dp))
-                KpiCard(
-                    label = "预估费用",
-                    value = CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 6.dp,
-                )
-                Spacer(GlanceModifier.width(5.dp))
-                KpiCard(
-                    label = "成功率",
-                    value = CostFormatter.percent(state.successful, state.requests),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 6.dp,
-                )
-            }
-        } else {
-            Row(modifier = GlanceModifier.fillMaxWidth()) {
-                KpiCard(
-                    label = "请求",
-                    value = CostFormatter.compact(state.requests),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 8.dp,
-                )
-                Spacer(GlanceModifier.width(5.dp))
-                KpiCard(
-                    label = "Token",
-                    value = CostFormatter.compact(state.tokens),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 8.dp,
-                )
-            }
-            Spacer(GlanceModifier.height(5.dp))
-            Row(modifier = GlanceModifier.fillMaxWidth()) {
-                KpiCard(
-                    label = "预估费用",
-                    value = CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 8.dp,
-                )
-                Spacer(GlanceModifier.width(5.dp))
-                KpiCard(
-                    label = "成功率",
-                    value = CostFormatter.percent(state.successful, state.requests),
-                    modifier = GlanceModifier.defaultWeight(),
-                    labelSp = kpiLabelSp,
-                    valueSp = kpiValueSp,
-                    padV = kpiPadV.dp,
-                    padH = 8.dp,
-                )
-            }
-        }
-        Spacer(GlanceModifier.height(8.dp))
-
-        Row(
-            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DonutBlock(
-                state = state,
-                donut = donut,
-                size = donutDp.dp,
-                centerSp = centerSp,
-                subSp = if (donutDp >= 95f) 10 else 8,
-            )
-            Spacer(GlanceModifier.width(12.dp))
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                Text(
-                    "用量分布",
-                    style = TextStyle(
-                        color = Theme.textSecondary,
-                        fontSize = listTitleSp.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 1,
-                )
-                Spacer(GlanceModifier.height(4.dp))
-                UsageList(
-                    slices = slices,
-                    trackWidth = listWidth.dp,
-                    maxRows = maxRows,
-                    fontSp = rowFont,
-                    trackHeight = 5.dp,
-                    emptyText = "暂无用量数据",
-                )
-            }
-        }
-
-        if (showTrend) {
-            Spacer(GlanceModifier.height(5.dp))
+        if (showFooter) {
+            Spacer(GlanceModifier.height(3.dp))
             Row(
-                modifier = GlanceModifier.fillMaxWidth(),
+                modifier = GlanceModifier.fillMaxWidth().height(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Token 趋势",
-                    style = TextStyle(color = Theme.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                    updateTime(state),
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
                     maxLines = 1,
                 )
                 Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    "打开面板 ›",
+                    style = TextStyle(
+                        color = Theme.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** 4x3 / 4x4 / 6x2 等较高横向比例：主指标 + 玻璃面板模型分布 + 直达区间分段 + 趋势。 */
+@Composable
+private fun WideRegularBody(
+    state: WidgetState,
+    contentW: Float,
+    contentH: Float,
+    slices: List<UsageSlice>,
+) {
+    val tall = contentH >= 200f
+    val topbarH = if (tall) 26f else 24f
+    val segH = if (tall) 28f else 24f
+    val gap = if (tall) 5f else 4f
+    val showSpark = state.trend.size > 1 && contentH >= 232f
+    val sparkH = when {
+        contentH >= 290f -> 44f
+        contentH >= 260f -> 38f
+        else -> 32f
+    }
+    val sparkBlockH = if (showSpark) 14f + 2f + sparkH else 0f
+    val gapCount = if (showSpark) 3 else 2
+    val bodyH = (contentH - topbarH - segH - sparkBlockH - gap * gapCount).coerceAtLeast(44f)
+
+    val gapX = if (contentW >= 300f) 12f else 9f
+    val leftW = ((contentW - gapX) * 0.37f).coerceAtLeast(72f)
+    val rightW = (contentW - gapX - leftW).coerceAtLeast(70f)
+    val tokenText = CostFormatter.compact(state.tokens)
+    val heroBase = when {
+        contentW >= 310f -> 36
+        contentW >= 270f -> 32
+        contentW >= 230f -> 29
+        else -> 26
+    }
+    val heroSp = fitHeroSize(heroBase, tokenText)
+    val costSp = when {
+        contentW >= 310f -> 19
+        contentW >= 270f -> 17
+        contentW >= 240f -> 15
+        else -> 14
+    }
+    val labelSp = if (bodyH >= 90f) 11 else 10
+    val errorAvail = (contentW - 112f).coerceAtLeast(46f)
+
+    Column(modifier = GlanceModifier.fillMaxSize()) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(topbarH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BrandMark(if (tall) 12 else 11)
+            Spacer(GlanceModifier.defaultWeight())
+            if (state.error != null) {
+                ErrorLine(state.error, maxChars = maxCharsFor(errorAvail, 10), fontSp = 10)
+            } else {
                 Text(
                     updateTime(state),
                     style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
                     maxLines = 1,
                 )
             }
-            Spacer(GlanceModifier.height(2.dp))
-            TrendBars(
-                points = state.trend,
-                modifier = GlanceModifier.fillMaxWidth(),
-                barHeight = trendH.dp,
-                emptyFontSp = 10,
+            Spacer(GlanceModifier.width(6.dp))
+            RefreshButton(state, if (tall) 26 else 24, if (tall) 15 else 14)
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+
+        Row(modifier = GlanceModifier.fillMaxWidth().height(bodyH.dp)) {
+            Column(
+                modifier = GlanceModifier.width(leftW.dp).height(bodyH.dp)
+            ) {
+                Text(
+                    "Token 用量",
+                    style = TextStyle(
+                        color = Theme.textSecondary,
+                        fontSize = labelSp.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.height(1.dp))
+                Text(
+                    tokenText,
+                    style = TextStyle(color = Theme.text, fontSize = heroSp.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "预估 ",
+                        style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                        maxLines = 1,
+                    )
+                    Text(
+                        CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
+                        style = TextStyle(color = Theme.accent, fontSize = costSp.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                    )
+                }
+                if (bodyH >= 92f) {
+                    Spacer(GlanceModifier.defaultWeight())
+                    if (bodyH >= 118f && (state.activeDays > 0 || state.streak > 0)) {
+                        Text(
+                            "活跃 ${state.activeDays} 天 · 连续 ${state.streak} 天",
+                            style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                            maxLines = 1,
+                        )
+                        Spacer(GlanceModifier.height(2.dp))
+                    }
+                    Text(
+                        "${CostFormatter.compact(state.requests)} 次 · ${CostFormatter.percent(state.successful, state.requests)}",
+                        style = TextStyle(color = Theme.textSecondary, fontSize = 10.sp),
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(GlanceModifier.width(gapX.dp))
+            WideUsagePanel(
+                slices = slices,
+                widthDp = rightW,
+                heightDp = bodyH,
+                contentW = contentW,
             )
         }
-        Spacer(GlanceModifier.height(6.dp))
-        if (state.error != null) {
-            ErrorLine(state.error, maxChars = if (wide) 42 else 24, fontSp = 10)
-        } else {
-            FooterLine(state, fontSp = 10, maxChars = if (wide) 48 else 26)
+
+        if (showSpark) {
+            Spacer(GlanceModifier.height(gap.dp))
+            Row(
+                modifier = GlanceModifier.fillMaxWidth().height(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Token 趋势",
+                    style = TextStyle(
+                        color = Theme.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    "近 14 天",
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                    maxLines = 1,
+                )
+            }
+            Spacer(GlanceModifier.height(2.dp))
+            SparklineView(state.trend, contentW, sparkH)
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+        RangeSegments(
+            state = state,
+            heightDp = segH.dp,
+            fontSp = if (contentW >= 300f) 11 else 10,
+        )
+    }
+}
+
+@Composable
+private fun WideUsagePanel(
+    slices: List<UsageSlice>,
+    widthDp: Float,
+    heightDp: Float,
+    contentW: Float,
+) {
+    val padH = if (widthDp >= 130f) 10f else 8f
+    val padV = when {
+        heightDp >= 120f -> 10f
+        heightDp >= 88f -> 8f
+        else -> 6f
+    }
+    val innerW = (widthDp - 2f * padH).coerceAtLeast(40f)
+    val innerH = (heightDp - 2f * padV).coerceAtLeast(24f)
+    val showTitle = heightDp >= 84f && innerH >= 74f
+    val titleH = 13f
+    val gapTitle = 3f
+    val rowFont = when {
+        contentW >= 310f -> 12
+        contentW < 240f -> 10
+        else -> 11
+    }
+    val trackH = if (heightDp >= 110f) 5.dp else 4.dp
+    val rowGap = when {
+        innerH >= 150f -> 9.dp
+        innerH >= 108f -> 6.dp
+        else -> 4.dp
+    }
+    val rowH = rowFont * 1.32f + 2.5f + trackH.value
+    val availH = innerH - (if (showTitle) titleH + gapTitle else 0f)
+    val maxRows = ((availH + rowGap.value) / (rowH + rowGap.value)).toInt().coerceIn(1, 5)
+
+    GlassCard(
+        modifier = GlanceModifier.width(widthDp.dp).height(heightDp.dp),
+        cornerDp = if (heightDp >= 100f) 20 else 16,
+        padH = padH.dp,
+        padV = padV.dp,
+    ) {
+        Column(modifier = GlanceModifier.fillMaxWidth()) {
+            if (showTitle) {
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth().height(titleH.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "模型分布",
+                        style = TextStyle(
+                            color = Theme.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                        modifier = GlanceModifier.defaultWeight(),
+                    )
+                    if (innerW >= 140f && slices.isNotEmpty()) {
+                        Text(
+                            "Top ${minOf(slices.size, maxRows)}",
+                            style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(GlanceModifier.height(gapTitle.dp))
+            }
+            UsageList(
+                slices = slices,
+                listWidth = innerW,
+                maxRows = maxRows,
+                fontSp = rowFont,
+                trackHeight = trackH,
+                rowGap = rowGap,
+                emptyText = "暂无用量",
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FULL 4x4 / 6x4：主指标 + 分段区间 + 环图分布 + 统计条 + 趋势
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun FullBody(
+    state: WidgetState,
+    contentW: Float,
+    contentH: Float,
+    slices: List<UsageSlice>,
+    donut: Bitmap?,
+) {
+    val compact = contentH < 268f
+    val gap = when {
+        contentH >= 330f -> 6f
+        compact -> 4f
+        else -> 5f
+    }
+    val topbarH = when {
+        contentH >= 330f -> 26f
+        compact -> 22f
+        else -> 24f
+    }
+    val segH = when {
+        contentH >= 330f -> 30f
+        compact -> 26f
+        else -> 28f
+    }
+    val footerH = if (compact) 12f else 14f
+    val statsH = if (compact) 42f else 46f
+    val trendH = if (contentH >= 340f) 36f else 32f
+
+    val tokenText = CostFormatter.compact(state.tokens)
+    val heroBase = when {
+        contentH >= 340f -> if (contentW >= 310f) 42 else 38
+        contentH >= 300f -> if (contentW >= 310f) 38 else 34
+        contentH >= 270f -> 34
+        contentH >= 230f -> 31
+        else -> 28
+    }
+    val heroSp = fitHeroSize(heroBase, tokenText)
+    val heroH = 15f + heroSp * 1.32f + 2f
+    val costText = CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate)
+    val costBase = when {
+        contentH >= 340f -> 24
+        contentH >= 280f -> 20
+        else -> 17
+    }
+    val costSp = if (costText.length >= 8) (costBase - 2).coerceAtLeast(14) else costBase
+
+    fun panelHeight(stats: Boolean, trend: Boolean): Float {
+        val gaps = 4 + (if (stats) 1 else 0) + (if (trend) 1 else 0)
+        val fixed = topbarH + heroH + segH + footerH +
+            (if (stats) statsH else 0f) +
+            (if (trend) trendH else 0f) +
+            gap * gaps
+        return contentH - fixed
+    }
+
+    var showStats = contentH >= 286f
+    var showTrend = contentH >= 345f && state.trend.size > 1
+    if (showTrend && panelHeight(showStats, true) < 92f) showTrend = false
+    if (showStats && panelHeight(true, showTrend) < 92f) {
+        showStats = false
+        if (showTrend && panelHeight(false, true) < 92f) showTrend = false
+    }
+    val panelH = panelHeight(showStats, showTrend)
+
+    val panelPadH = if (contentW >= 300f) 14f else 10f
+    val panelPadV = if (contentH >= 300f) 10f else 8f
+    val rowFont = if (contentW >= 310f) 12 else 11
+
+    Column(modifier = GlanceModifier.fillMaxSize()) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(topbarH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BrandMark(if (contentH >= 330f) 13 else 12)
+            Spacer(GlanceModifier.defaultWeight())
+            RefreshButton(state, if (contentH >= 330f) 28 else 26, if (contentH >= 330f) 16 else 15)
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(heroH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = GlanceModifier.defaultWeight()) {
+                Text(
+                    "Token 用量",
+                    style = TextStyle(
+                        color = Theme.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+                Text(
+                    tokenText,
+                    style = TextStyle(color = Theme.text, fontSize = heroSp.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                )
+            }
+            Spacer(GlanceModifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "预估 ",
+                        style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                        maxLines = 1,
+                    )
+                    Text(
+                        costText,
+                        style = TextStyle(color = Theme.accent, fontSize = costSp.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                    )
+                }
+                Spacer(GlanceModifier.height(2.dp))
+                Text(
+                    "成功 ${CostFormatter.percent(state.successful, state.requests)} · ${CostFormatter.compact(state.requests)} 次",
+                    style = TextStyle(color = Theme.textSecondary, fontSize = 10.sp),
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+
+        RangeSegments(
+            state = state,
+            heightDp = segH.dp,
+            fontSp = if (contentW >= 330f) 11 else 10,
+        )
+        Spacer(GlanceModifier.height(gap.dp))
+
+        DistributionPanel(
+            slices = slices,
+            donut = donut,
+            widthDp = contentW,
+            heightDp = panelH.coerceAtLeast(64f),
+            padH = panelPadH,
+            padV = panelPadV,
+            rowFont = rowFont,
+        )
+
+        if (showStats) {
+            Spacer(GlanceModifier.height(gap.dp))
+            StatsStrip(state, contentW, statsH)
+        }
+        if (showTrend) {
+            Spacer(GlanceModifier.height(gap.dp))
+            Row(
+                modifier = GlanceModifier.fillMaxWidth().height(trendH.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = GlanceModifier.width(84.dp)) {
+                    Text(
+                        "Token 趋势",
+                        style = TextStyle(
+                            color = Theme.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                    )
+                    Spacer(GlanceModifier.height(1.dp))
+                    Text(
+                        "近 14 天",
+                        style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                        maxLines = 1,
+                    )
+                }
+                Spacer(GlanceModifier.width(8.dp))
+                SparklineView(
+                    points = state.trend,
+                    widthDp = (contentW - 92f).coerceAtLeast(60f),
+                    heightDp = trendH,
+                )
+            }
+        }
+
+        Spacer(GlanceModifier.height(gap.dp))
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(footerH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.error != null) {
+                ErrorLine(state.error, maxChars = maxCharsFor(contentW - 70f, 10), fontSp = 10)
+                Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    updateTime(state),
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                    maxLines = 1,
+                )
+            } else {
+                Text(
+                    updateTime(state),
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    "打开面板 ›",
+                    style = TextStyle(
+                        color = Theme.accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun KpiCard(
-    label: String,
-    value: String,
-    modifier: GlanceModifier,
-    labelSp: Int,
-    valueSp: Int,
-    padV: Dp,
-    padH: Dp,
+private fun DistributionPanel(
+    slices: List<UsageSlice>,
+    donut: Bitmap?,
+    widthDp: Float,
+    heightDp: Float,
+    padH: Float,
+    padV: Float,
+    rowFont: Int,
 ) {
-    Column(
-        modifier = modifier
-            .background(Theme.card)
-            .cornerRadius(14.dp)
-            .padding(horizontal = padH, vertical = padV)
+    val innerW = (widthDp - 2f * padH).coerceAtLeast(80f)
+    val innerH = (heightDp - 2f * padV).coerceAtLeast(44f)
+    val gap = if (innerW >= 280f) 14f else 10f
+    val donutSize = minOf(innerH, innerW * 0.38f, 132f).coerceAtLeast(54f)
+    val listW = (innerW - donutSize - gap).coerceAtLeast(56f)
+    // 高度紧张时把标题行让给模型列表，4x4 也能看到 Top 3
+    val showTitle = innerH >= 90f
+    val titleH = 13f
+    val gapTitle = 3f
+    val trackH = if (rowFont >= 12 && innerH >= 100f) 5.dp else 4.dp
+    val rowGap = when {
+        innerH >= 150f -> 8.dp
+        innerH >= 108f -> 6.dp
+        else -> 4.dp
+    }
+    val rowH = rowFont * 1.32f + 2.5f + trackH.value
+    val availH = innerH - (if (showTitle) titleH + gapTitle else 0f)
+    val maxRows = ((availH + rowGap.value) / (rowH + rowGap.value)).toInt().coerceIn(1, 5)
+
+    GlassCard(
+        modifier = GlanceModifier.width(widthDp.dp).height(heightDp.dp),
+        cornerDp = if (heightDp >= 110f) 22 else 18,
+        padH = padH.dp,
+        padV = padV.dp,
     ) {
-        Text(
-            label,
-            style = TextStyle(color = Theme.textSecondary, fontSize = labelSp.sp),
-            maxLines = 1,
-        )
-        Spacer(GlanceModifier.height(1.dp))
-        Text(
-            value,
-            style = TextStyle(color = Theme.text, fontSize = valueSp.sp, fontWeight = FontWeight.Bold),
-            maxLines = 1,
-        )
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(innerH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DonutBlock(slices, donut, donutSize)
+            Spacer(GlanceModifier.width(gap.dp))
+            Column(modifier = GlanceModifier.width(listW.dp)) {
+                if (showTitle) {
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth().height(titleH.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "模型分布",
+                            style = TextStyle(
+                                color = Theme.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                            modifier = GlanceModifier.defaultWeight(),
+                        )
+                        if (listW >= 140f && slices.isNotEmpty()) {
+                            Text(
+                                "Top ${minOf(slices.size, maxRows)}",
+                                style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(GlanceModifier.height(gapTitle.dp))
+                }
+                UsageList(
+                    slices = slices,
+                    listWidth = listW,
+                    maxRows = maxRows,
+                    fontSp = rowFont,
+                    trackHeight = trackH,
+                    rowGap = rowGap,
+                    emptyText = "暂无模型用量",
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun DonutBlock(
-    state: WidgetState,
+    slices: List<UsageSlice>,
     donut: Bitmap?,
-    size: Dp,
-    centerSp: Int,
-    subSp: Int,
+    sizeDp: Float,
 ) {
-    val totalText = CostFormatter.compact(state.tokens)
-    val adjustedCenter = if (totalText.length > 6) (centerSp - 3).coerceAtLeast(10) else centerSp
+    val hasData = slices.isNotEmpty()
+    val centerText = if (hasData) sharePercent(slices.first().fraction) else "—"
+    val centerSp = (sizeDp * 0.22f).coerceIn(14f, 24f).toInt()
     Box(
-        modifier = GlanceModifier.size(size),
+        modifier = GlanceModifier.size(sizeDp.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (donut != null) {
             Image(
                 provider = ImageProvider(donut),
-                contentDescription = "Token 用量分布",
+                contentDescription = "模型用量分布",
                 modifier = GlanceModifier.fillMaxSize(),
             )
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                totalText,
-                style = TextStyle(color = Theme.text, fontSize = adjustedCenter.sp, fontWeight = FontWeight.Bold),
+                centerText,
+                style = TextStyle(color = Theme.text, fontSize = centerSp.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
             )
-            Spacer(GlanceModifier.height(1.dp))
-            Text(
-                "Token",
-                style = TextStyle(color = Theme.textSecondary, fontSize = subSp.sp),
-                maxLines = 1,
-            )
+            if (sizeDp >= 68f) {
+                Text(
+                    if (hasData) "主力占比" else "暂无用量",
+                    style = TextStyle(color = Theme.textSecondary, fontSize = 10.sp),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
 
 @Composable
+private fun StatsStrip(state: WidgetState, widthDp: Float, heightDp: Float) {
+    val innerH = heightDp - 8f
+    GlassCard(
+        modifier = GlanceModifier.width(widthDp.dp).height(heightDp.dp),
+        cornerDp = 18,
+        padH = 4.dp,
+        padV = 4.dp,
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(innerH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatCell("请求", CostFormatter.compact(state.requests), GlanceModifier.defaultWeight())
+            StatDivider(innerH - 14f)
+            StatCell("成功率", CostFormatter.percent(state.successful, state.requests), GlanceModifier.defaultWeight())
+            StatDivider(innerH - 14f)
+            StatCell("活跃", if (state.activeDays > 0) "${state.activeDays} 天" else "—", GlanceModifier.defaultWeight())
+            StatDivider(innerH - 14f)
+            StatCell("连续", if (state.streak > 0) "${state.streak} 天" else "—", GlanceModifier.defaultWeight())
+        }
+    }
+}
+
+@Composable
+private fun StatCell(label: String, value: String, modifier: GlanceModifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            value,
+            style = TextStyle(color = Theme.text, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+            maxLines = 1,
+        )
+        Spacer(GlanceModifier.height(1.dp))
+        Text(
+            label,
+            style = TextStyle(color = Theme.textSecondary, fontSize = 10.sp),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun StatDivider(heightDp: Float) {
+    Box(
+        modifier = GlanceModifier
+            .width(1.dp)
+            .height(heightDp.coerceAtLeast(8f).dp)
+            .background(Theme.divider)
+    ) {}
+}
+
+// ---------------------------------------------------------------------------
+// 模型分布列表
+// ---------------------------------------------------------------------------
+
+@Composable
 private fun UsageList(
     slices: List<UsageSlice>,
-    trackWidth: Dp,
+    listWidth: Float,
     maxRows: Int,
     fontSp: Int,
     trackHeight: Dp,
+    rowGap: Dp,
     emptyText: String,
 ) {
     if (slices.isEmpty()) {
@@ -864,22 +1338,20 @@ private fun UsageList(
     }
     val shown = slices.take(maxRows.coerceAtLeast(1))
     shown.forEachIndexed { index, slice ->
-        if (index > 0) Spacer(GlanceModifier.height(4.dp))
-        UsageRow(slice, trackWidth, fontSp, trackHeight)
+        if (index > 0) Spacer(GlanceModifier.height(rowGap))
+        UsageRow(slice, listWidth, fontSp, trackHeight)
     }
 }
 
 @Composable
-private fun UsageRow(
-    slice: UsageSlice,
-    trackWidth: Dp,
-    fontSp: Int,
-    trackHeight: Dp,
-) {
+private fun UsageRow(slice: UsageSlice, listWidth: Float, fontSp: Int, trackHeight: Dp) {
     val color = ColorProvider(slice.colorRes)
-    val track = trackWidth.value.coerceAtLeast(20f)
-    val fill = (track * slice.fraction.coerceIn(0.0, 1.0)).toFloat().coerceIn(0f, track)
+    val trackW = listWidth.coerceAtLeast(24f)
+    val fillW = (trackW * slice.fraction.coerceIn(0.0, 1.0)).toFloat().coerceIn(0f, trackW)
     val radius = (trackHeight.value / 2f).dp
+    val dotSize = if (fontSp >= 12) 8 else 7
+    val labelW = (trackW - dotSize - 8f - fontSp * 2.45f).coerceAtLeast(24f)
+    val label = truncateMiddle(slice.label, maxUnitsFor(labelW, fontSp))
 
     Column(modifier = GlanceModifier.fillMaxWidth()) {
         Row(
@@ -888,13 +1360,13 @@ private fun UsageRow(
         ) {
             Box(
                 modifier = GlanceModifier
-                    .size(if (fontSp >= 12) 9.dp else 8.dp)
+                    .size(dotSize.dp)
                     .background(color)
-                    .cornerRadius(4.dp)
+                    .cornerRadius((dotSize / 2f).dp)
             ) {}
-            Spacer(GlanceModifier.width(5.dp))
+            Spacer(GlanceModifier.width(4.dp))
             Text(
-                CostFormatter.truncate(slice.label, 18),
+                label,
                 style = TextStyle(color = Theme.textSecondary, fontSize = fontSp.sp),
                 maxLines = 1,
                 modifier = GlanceModifier.defaultWeight(),
@@ -906,7 +1378,7 @@ private fun UsageRow(
                 maxLines = 1,
             )
         }
-        Spacer(GlanceModifier.height(3.dp))
+        Spacer(GlanceModifier.height(2.dp))
         Box(
             modifier = GlanceModifier
                 .fillMaxWidth()
@@ -914,10 +1386,10 @@ private fun UsageRow(
                 .background(Theme.inset)
                 .cornerRadius(radius)
         ) {
-            if (fill > 0f) {
+            if (fillW > 0f) {
                 Box(
                     modifier = GlanceModifier
-                        .width(fill.coerceAtLeast(2f).dp)
+                        .width(fillW.coerceAtLeast(2f).dp)
                         .height(trackHeight)
                         .background(color)
                         .cornerRadius(radius)
@@ -927,28 +1399,15 @@ private fun UsageRow(
     }
 }
 
+// ---------------------------------------------------------------------------
+// 通用文本/按钮/计算
+// ---------------------------------------------------------------------------
+
 @Composable
 private fun ErrorLine(message: String, maxChars: Int, fontSp: Int) {
     Text(
-        CostFormatter.truncate(message, maxChars),
+        CostFormatter.truncate(message, maxChars.coerceAtLeast(4)),
         style = TextStyle(color = Theme.danger, fontSize = fontSp.sp),
-        maxLines = 1,
-    )
-}
-
-@Composable
-private fun FooterLine(state: WidgetState, fontSp: Int, maxChars: Int) {
-    val text = buildString {
-        append("请求 ")
-        append(CostFormatter.compact(state.requests))
-        append(" · 成功率 ")
-        append(CostFormatter.percent(state.successful, state.requests))
-        append(" · ")
-        append(updateTime(state))
-    }
-    Text(
-        CostFormatter.truncate(text, maxChars),
-        style = TextStyle(color = Theme.textTertiary, fontSize = fontSp.sp),
         maxLines = 1,
     )
 }
@@ -958,14 +1417,14 @@ private fun PillButton(
     text: String,
     fontSp: Int,
     compact: Boolean,
-    onClick: androidx.glance.action.Action,
+    onClick: Action,
 ) {
     Box(
         modifier = GlanceModifier
-            .background(Theme.primary)
-            .cornerRadius(16.dp)
+            .background(Theme.accent)
+            .cornerRadius(18.dp)
             .padding(
-                horizontal = if (compact) 11.dp else 16.dp,
+                horizontal = if (compact) 12.dp else 16.dp,
                 vertical = if (compact) 4.dp else 7.dp,
             )
             .clickable(onClick),
@@ -982,11 +1441,21 @@ private fun PillButton(
 private fun sharePercent(fraction: Double): String {
     val pct = fraction.coerceIn(0.0, 1.0) * 100.0
     return when {
-        pct >= 99.5 -> "100%"
+        pct >= 99.95 -> "100%"
         pct >= 10.0 -> String.format(Locale.US, "%.0f%%", pct)
         pct > 0.0 -> String.format(Locale.US, "%.1f%%", pct)
         else -> "0%"
     }
+}
+
+private fun shortRangeLabel(key: String): String = when (key) {
+    "today" -> "今天"
+    "yesterday" -> "昨天"
+    "7" -> "7天"
+    "30" -> "30天"
+    "month" -> "本月"
+    "all" -> "全部"
+    else -> key
 }
 
 private fun updateTime(state: WidgetState): String =
@@ -997,3 +1466,50 @@ private fun updateTime(state: WidgetState): String =
     } else {
         "尚未同步"
     }
+
+/** 长数字自动缩小主字号，避免窄小组件被裁切。 */
+private fun fitHeroSize(base: Int, text: String): Int {
+    val adjusted = when {
+        text.length >= 7 -> base - 8
+        text.length >= 6 -> base - 4
+        else -> base
+    }
+    return adjusted.coerceAtLeast(20)
+}
+
+private fun maxCharsFor(widthDp: Float, fontSp: Int): Int =
+    floor(widthDp / (fontSp * 1.0f)).toInt().coerceAtLeast(4)
+
+private fun maxUnitsFor(widthDp: Float, fontSp: Int): Int =
+    floor(widthDp / (fontSp * 0.57f)).toInt().coerceAtLeast(4)
+
+private fun charUnits(c: Char): Int = if (c.code <= 0x7F) 1 else 2
+
+private fun displayUnits(s: String): Int = s.sumOf { charUnits(it) }
+
+/** 按显示宽度从中间截断（保留首尾），让模型名的版本后缀尽量可见。 */
+private fun truncateMiddle(text: String, maxUnits: Int): String {
+    if (displayUnits(text) <= maxUnits) return text
+    if (maxUnits <= 3) return "…"
+    val keep = maxUnits - 1
+    val tailBudget = (keep / 2).coerceAtLeast(2)
+    val headBudget = (keep - tailBudget).coerceAtLeast(1)
+    val head = StringBuilder()
+    var used = 0
+    for (c in text) {
+        val u = charUnits(c)
+        if (used + u > headBudget) break
+        head.append(c)
+        used += u
+    }
+    val tail = StringBuilder()
+    var tailUsed = 0
+    for (i in text.length - 1 downTo 0) {
+        val c = text[i]
+        val u = charUnits(c)
+        if (tailUsed + u > tailBudget) break
+        tail.append(c)
+        tailUsed += u
+    }
+    return head.toString() + "…" + tail.reverse().toString()
+}

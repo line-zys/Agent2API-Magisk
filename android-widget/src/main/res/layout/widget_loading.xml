@@ -10,6 +10,6 @@
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:text="@string/widget_loading"
-        android:textColor="#848C9C"
+        android:textColor="@color/w_text_secondary"
         android:textSize="13sp" />
 </FrameLayout>

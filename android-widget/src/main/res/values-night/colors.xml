@@ -1,24 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 设计 token：fc 系列（dark） -->
+<!-- iOS 风格设计 token（深色）：石墨玻璃 + 午夜蓝/青绿微光 + 高饱和系统色 -->
 <resources>
-    <color name="w_page">#0F1013</color>
-    <color name="w_card">#212328</color>
-    <color name="w_block">#2E3138</color>
-    <color name="w_inset">#3C3F48</color>
-    <color name="w_text">#F1F3F7</color>
-    <color name="w_text_secondary">#A7AFBE</color>
-    <color name="w_text_tertiary">#737B8C</color>
-    <color name="w_divider">#1AF1F3F7</color>
-    <color name="w_primary">#60A5FA</color>
-    <color name="w_on_primary">#081426</color>
-    <color name="w_primary_soft">#2960A5FA</color>
-    <color name="w_success">#4ADE80</color>
-    <color name="w_warning">#FBBF24</color>
-    <color name="w_danger">#F87171</color>
-    <color name="w_chart_1">#60A5FA</color>
-    <color name="w_chart_2">#FBBF24</color>
-    <color name="w_chart_3">#34D399</color>
-    <color name="w_chart_4">#A78BFA</color>
-    <color name="w_chart_5">#F472B6</color>
-    <color name="w_chart_other">#94A3B8</color>
+    <color name="w_page">#0A0C12</color>
+    <color name="w_card">#171B24</color>
+    <color name="w_block">#202633</color>
+    <color name="w_glass">#14FFFFFF</color>
+    <color name="w_glass_strong">#22FFFFFF</color>
+    <color name="w_inset">#14FFFFFF</color>
+    <color name="w_ring_track">#1FFFFFFF</color>
+
+    <!-- Widget 渐变背景 -->
+    <color name="w_bg_top">#161B28</color>
+    <color name="w_bg_bottom">#07090E</color>
+    <color name="w_bg_glow_a">#3D3B6BFF</color>
+    <color name="w_bg_glow_b">#2632D4C8</color>
+    <color name="w_bg_scrim">#1A000000</color>
+    <color name="w_bg_edge">#24FFFFFF</color>
+
+    <color name="w_text">#F7F8FB</color>
+    <color name="w_text_secondary">#A5AEBF</color>
+    <color name="w_text_tertiary">#6F7A8F</color>
+    <color name="w_divider">#1AFFFFFF</color>
+
+    <color name="w_primary">#64D2FF</color>
+    <color name="w_on_primary">#04121C</color>
+    <color name="w_primary_soft">#2664D2FF</color>
+    <color name="w_segment_active">#3DFFFFFF</color>
+    <color name="w_segment_active_text">#FFFFFF</color>
+
+    <color name="w_success">#32D74B</color>
+    <color name="w_warning">#FFD60A</color>
+    <color name="w_danger">#FF453A</color>
+
+    <color name="w_chart_1">#5EA7FF</color>
+    <color name="w_chart_2">#FFB340</color>
+    <color name="w_chart_3">#32D74B</color>
+    <color name="w_chart_4">#DA8FFF</color>
+    <color name="w_chart_5">#FF6482</color>
+    <color name="w_chart_other">#8E8E93</color>
 </resources>

@@ -21,3 +21,17 @@ class CycleRangeCallback : ActionCallback {
         RefreshScheduler.requestImmediate(context)
     }
 }
+
+/** 分段控件：直接选中指定统计区间并刷新（今天 / 昨天 / 7天 / 30天 / 本月 / 全部）。 */
+class SetRangeCallback : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val range = parameters[KEY_RANGE] ?: return
+        if (range !in WidgetStateStore.RANGES) return
+        WidgetStateStore.setRange(context, range)
+        RefreshScheduler.requestImmediate(context)
+    }
+
+    companion object {
+        val KEY_RANGE = ActionParameters.Key<String>("range")
+    }
+}

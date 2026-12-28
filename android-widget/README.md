@@ -9,7 +9,7 @@
 - Kotlin，minSdk 26，compileSdk/targetSdk 35
 - WorkManager（周期 15min 保底 + 点击/手动 expedited 即时刷新，配额尽自动 fallback 普通）
 - OkHttp + org.json；DataStore；Android Keystore AES-GCM
-- 趋势图：纯 Glance `Row`/`Box` 柱状条；用量分布环图用 Android Canvas 生成 Bitmap 后经 Glance `ImageProvider(Bitmap)` 显示
+- 视觉：iOS「Stocks × Health」石墨玻璃风。渐变环境光底板、平滑面积趋势线、圆头环形占比图均由 Android Canvas 生成 Bitmap 后经 Glance `ImageProvider(Bitmap)` 显示（无第三方图表/图片库）
 
 ## 构建
 需要 JDK 17+ 与 Android SDK（platform 35）。
@@ -23,9 +23,9 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 ## 安装 / 添加到桌面（适配 6x6 桌面）
 1. 安装 APK。
 2. 打开「Agent2API Widget」应用，可直接点：
-   - **添加看板 4×4（推荐）**：完整 KPI + 环形用量分布 + 模型列表 + 趋势；
-   - **添加迷你 2×2**：超大字号 Token 与预估费用速览；
-   - **添加横向 4×2**：KPI + 模型用量分布条。
+   - **添加看板 4×4（推荐）**：大字号 Token / 预估费用 + 6 段直达区间 + 圆环模型占比 + 模型列表；拉高后追加请求/成功率/活跃/连续统计条与 14 天趋势线；
+   - **添加迷你 2×2**：超大字号 Token / 预估费用 + 区间切换，拉高自动补趋势线；
+   - **添加横向 4×2**：大字号 Token / 费用 + Top 模型占比，拉高自动补趋势线与 6 段区间控件。
    HyperOS / MIUI 等若拦截自动添加，按页内手动步骤：长按桌面 → 添加小部件 →
    在「Agent2API 迷你 / 横向 / 看板」中任选添加到 6x6 桌面。
 3. 首次配置：网关端口（首次会**自动探测 3065 / 52018**，均可改）+ 管理员用户名/密码 + 统计区间
@@ -34,26 +34,31 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
    不保存明文密码。
 4. 已配置后再次从桌面添加 Widget 时，配置页会提供「使用已保存登录，直接完成」，无需重输密码。
 
-## 三个不同小组件与交互
-| 小组件 | 默认尺寸 | 内容（字号已按 6x6 桌面放大） |
+## 三个不同小组件与交互（v0.4.0 视觉重做）
+| 小组件 | 默认尺寸 | 内容（按实际尺寸自适应，任意拉宽/拉高都不留大片空白） |
 |---|---|---|
-| Agent2API 迷你 | 2×2 | 26–34sp 大号 Token 数、16–18sp 预估费用、请求次数、区间、刷新 |
-| Agent2API 横向 | 4×2（可拉宽到 6×2） | 请求/Token/费用 + 用量分布条（模型名称、占比、比例条） |
-| Agent2API 看板 | 4×4（可拉宽到 6×4） | 请求 / Token / 费用 / 成功率 KPI 卡片 + 环形用量分布 + 模型占比列表 + Token 趋势柱状条 |
+| Agent2API 迷你 | 2×2 | 品牌 + 刷新、大号 Token 数、预估费用、区间胶囊（点击循环切换）、请求次数；高度 ≥140dp 时追加趋势线 |
+| Agent2API 横向 | 4×2（可拉宽到 6×2、拉高到 4×4+） | 矮横条：Token / 费用 + Top 2 模型条；较高时：玻璃面板 Top 模型（最多 5 条）+ 活跃/连续/成功率摘要；高度 ≥232dp 追加趋势线 + 6 段直达区间控件 |
+| Agent2API 看板 | 4×4（可拉宽到 6×4、拉高到 4×6） | 大号 Token / 费用 / 成功率 + 6 段直达区间 + 玻璃分布面板（圆环占比 + 模型列表，4×4 可见 Top 3）；≥286dp 追加 4 项统计条；≥345dp 追加 14 天趋势 |
 
-- 内容会随实际 `LocalSize` 自适应：4x4 使用两行 KPI + 环形分布 + 模型列表；
-  高度足够时追加 Token 趋势；6x4 自动放大环图、列表与趋势，不再出现原版底部大片空白。
+### 交互
 - 点击 Widget 主体 → 打开 `http://127.0.0.1:<port>/` 面板。
-- 点击右上角 ↻ → `ActionCallback` 即时刷新（expedited，失败 fallback 普通；刷新期间图标变转圈）。
-- 点击区间标签（横向/看板）→ 在 今天 → 昨天 → 近 7 天 → 近 30 天 → 本月 → 全部 间循环切换并刷新。
+- 点击右上角 ↻ → `ActionCallback` 即时刷新（expedited，失败 fallback 普通；刷新期间变转圈）。
+- 点击分段控件任一区间（今天 / 昨天 / 7天 / 30天 / 本月 / 全部）→ 直接选中并刷新（`SetRangeCallback`）；迷你 / 矮横条上的区间胶囊点击循环切换。
 - 「重新登录」/「去配置」按钮直接打开配置页；登录过期时显示对应引导页而非空白/全 0。
 - 刷新失败的旧数据仍保留，并在底部显示可读错误；不会静默清空。
+
+### 设计要点
+- 三个小组件统一使用 `SizeMode.Exact` 拿到宿主真实尺寸：彻底修复此前 `SizeMode.Responsive` 选最近预设导致「拉高后大片空白」的问题。
+- 参考 Apple HIG Widgets 与 iOS Stocks / Health：一个组件聚焦一个目的、大号主数字、克制强调色、11sp 最小可读字号、显示更新时间、圆角连续表面。
+- 深色：石墨 #161B28→#07090E 渐变 + 午夜蓝/青绿微光 + 顶部玻璃描边；浅色：珍珠白→淡蓝灰 + 淡蓝/暖橙微光。玻璃面板仅用于分布/统计区，避免层层嵌套方块卡片。
+- 所有布局按 `LocalSize` 精确分配高度并动态计算行数，超出时只显示 Top N，不裁切不溢出。
 
 ## 用量分布口径
 - 数据来自 `GET /api/stats/summary` 的 `models[]`（按 tokens 降序）与 `overview.tokens`。
 - 环形分布最多 5 段：头部模型 + 若与总 Token 差额 ≥1% 则补「其他」；占比按 `tokens / totalTokens`。
 - 配色：`w_chart_1..5` + `w_chart_other`（浅/深色各一套），与面板图表色系一致。
-- 环图在 `provideGlance` 中用 Canvas 生成 256px Bitmap，经 `ImageProvider(bitmap)` 渲染，无第三方图表库。
+- 环图在 `provideGlance` 中用 Canvas 生成 320px Bitmap（圆头分段 + 底轨），经 `ImageProvider(bitmap)` 渲染，无第三方图表库。
 
 ## 网络
 明文 HTTP 仅经 `res/xml/network_security_config.xml` 对 `127.0.0.1` / `localhost` 放开，
