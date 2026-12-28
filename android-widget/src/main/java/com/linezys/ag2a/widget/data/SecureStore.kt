@@ -79,19 +79,27 @@ object SecureStore {
         }
     }
 
-    private fun put(context: Context, key: String, value: String?) {
-        val p = prefs(context).edit()
+    private fun putInto(
+        editor: android.content.SharedPreferences.Editor,
+        key: String,
+        value: String?,
+    ) {
         if (value.isNullOrBlank()) {
-            p.remove(key)
+            editor.remove(key)
         } else {
             try {
-                p.putString(key, encrypt(value))
+                editor.putString(key, encrypt(value))
             } catch (_: Exception) {
                 // 加密失败（Keystore 异常）：不落盘明文，直接清除
-                p.remove(key)
+                editor.remove(key)
             }
         }
-        p.apply()
+    }
+
+    private fun put(context: Context, key: String, value: String?) {
+        val editor = prefs(context).edit()
+        putInto(editor, key, value)
+        editor.apply()
     }
 
     private fun get(context: Context, key: String): String? {
@@ -113,12 +121,14 @@ object SecureStore {
         expiresInSeconds: Long,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        put(context, K_ACCESS, accessToken)
-        put(context, K_REFRESH, refreshToken)
         val ttlMs = if (expiresInSeconds > 0) expiresInSeconds * 1000L else DEFAULT_ACCESS_TTL_MS
-        val p = prefs(context).edit()
-        p.putLong(K_EXPIRY, nowMs + ttlMs)
-        p.apply()
+        // 三个键必须一次落盘：分开 apply 时进程中途被杀会留下
+        // 「新 access + 旧 refresh」或「有令牌但过期时刻是旧的」这种半截会话。
+        val editor = prefs(context).edit()
+        putInto(editor, K_ACCESS, accessToken)
+        putInto(editor, K_REFRESH, refreshToken)
+        editor.putLong(K_EXPIRY, nowMs + ttlMs)
+        editor.apply()
     }
 
     fun getAccessToken(context: Context): String? = get(context, K_ACCESS)

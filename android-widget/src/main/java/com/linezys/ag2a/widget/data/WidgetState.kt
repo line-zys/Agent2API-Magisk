@@ -31,6 +31,8 @@ data class WidgetState(
     val configured: Boolean = false,
     val baseUrl: String = "http://127.0.0.1:3065",
     val loading: Boolean = false,
+    /** loading 的写入时刻；超过 WidgetStateStore.LOADING_STALE_MS 视为失效，避免永久转圈。 */
+    val loadingAt: Long = 0L,
     val needLogin: Boolean = false,
     val error: String? = null,
     val lastUpdated: Long = 0L,
@@ -59,6 +61,8 @@ data class WidgetState(
         val o = JSONObject()
         o.put("configured", configured)
         o.put("baseUrl", baseUrl)
+        o.put("loading", loading)
+        o.put("loadingAt", loadingAt)
         o.put("needLogin", needLogin)
         o.put("error", error ?: JSONObject.NULL)
         o.put("lastUpdated", lastUpdated)
@@ -140,6 +144,8 @@ data class WidgetState(
                 WidgetState(
                     configured = o.optBoolean("configured", false),
                     baseUrl = o.optString("baseUrl", "http://127.0.0.1:3065"),
+                    loading = o.optBoolean("loading", false),
+                    loadingAt = o.optLong("loadingAt", 0L),
                     needLogin = o.optBoolean("needLogin", false),
                     error = o.optString("error").takeIf { it.isNotBlank() && it != "null" },
                     lastUpdated = o.optLong("lastUpdated", 0L),

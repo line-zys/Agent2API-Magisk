@@ -1,4 +1,4 @@
-﻿/*
+/*
  * ag2a DNS 转发器（Android 专用，为 3.5.1+ 补上 127.0.0.1:53）
  *
  * 为什么要它：
@@ -541,6 +541,12 @@ int main(void) {
 
     int tcp_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (tcp_fd >= 0) {
+        /* ⚠ TCP 必须设 SO_REUSEADDR：上一轮实例留下的 TIME_WAIT 连接会让 bind 直接
+         *   EADDRINUSE。本程序会被 dnsd / 看门狗反复重启，一旦降级成 UDP-only，
+         *   客户端收到 TC=1 改走 TCP 就无人应答，大应答解析全部失败。
+         *   UDP 那边故意不设（理由见上），两个 socket 的取舍不一样。 */
+        int reuse = 1;
+        setsockopt(tcp_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
         if (bind(tcp_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
             listen(tcp_fd, 16) < 0) {
             fprintf(stderr, "[dnsstub] TCP %d 不可用（%s），只提供 UDP\n",

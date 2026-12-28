@@ -1,8 +1,10 @@
 package com.linezys.ag2a.widget.data
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 sealed class LoginResult {
     object Success : LoginResult()
@@ -44,7 +46,9 @@ object PanelAuthManager {
                 }
                 val challenge = StatsRepository.captcha(baseUrl)
                     ?: return LoginResult.Failure("无法获取验证码挑战，请重试")
-                payload = AltchaSolver.solve(challenge)
+                // ⛔ 求解是最多 500 万次 SHA-256 的纯 CPU 循环：调用方多为 lifecycleScope
+                //    （Main.immediate），不切 dispatcher 会直接阻塞主线程导致 ANR。
+                payload = withContext(Dispatchers.Default) { AltchaSolver.solve(challenge) }
             }
 
             val tokens = StatsRepository.login(baseUrl, username, password, payload)

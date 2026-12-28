@@ -89,6 +89,21 @@ for _pat in "$MODDIR/bin/agent2api-server" "$WORK/rt/bin/agent2api-server" \
 done
 
 echo "[ag2a] 网关 / 看门狗 / dnsstub / 更新排班 / 旧版循环已停止。"
+
+# 伴生小组件 App 随模块一起卸载：它持有面板 refreshToken 与网关 API Key，
+# 模块删了却把它留在系统里，既是残留也是凭据残留。只按固定包名卸，不用通配。
+_pm=$(command -v pm 2>/dev/null)
+[ -n "$_pm" ] || _pm=/system/bin/pm
+if [ -x "$_pm" ]; then
+    if "$_pm" path com.linezys.ag2a.widget >/dev/null 2>&1; then
+        "$_pm" uninstall com.linezys.ag2a.widget >/dev/null 2>&1 ||
+            "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
+        echo "[ag2a] 伴生小组件 App 已卸载。"
+    fi
+else
+    echo "[ag2a] 没有 pm，伴生小组件 App（com.linezys.ag2a.widget）请手动卸载。"
+fi
+
 # 运行体自检：rt/ 里还留着二进制就说明进程没停干净（下面删数据目录会连带删掉）
 if [ -f "$WORK/rt/bin/agent2api-server" ]; then
     _still=""

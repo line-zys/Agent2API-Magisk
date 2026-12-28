@@ -185,7 +185,24 @@ today_at() {
         #    60 秒一轮联网 + 反复下载重启（正是文件头痛骂的耗电模式）。
         _now=$(date +%s 2>/dev/null)
         case "$_now" in '' | *[!0-9]*) _now=0 ;; esac
-        _s=$((_now - _now % 86400 + _h * 3600 + _m * 60))
+        # ⛔ `_now % 86400` 是「UTC 零点以来的秒数」，减掉它得到的是 **UTC 零点**，
+        #    非 UTC 时区下钟点会整体偏掉时区差（实测 +0800 把 04:00 算成 12:00）。
+        #    先用 date +%z 求本地偏移，再按本地零点对齐。
+        _z=$(date +%z 2>/dev/null)
+        _zs=1
+        case "$_z" in
+            -*) _zs=-1; _z=${_z#-} ;;
+            +*) _z=${_z#+} ;;
+        esac
+        case "$_z" in
+            [0-9][0-9][0-9][0-9])
+                _zh=${_z%??}; _zm=${_z#??}
+                _zh=${_zh#0}; _zm=${_zm#0}
+                _off=$((_zs * (${_zh:-0} * 3600 + ${_zm:-0} * 60)))
+                ;;
+            *) _off=0 ;;
+        esac
+        _s=$((_now - (_now + _off) % 86400 + _h * 3600 + _m * 60))
     fi
     echo "$_s"
 }
@@ -359,16 +376,32 @@ check_once() {
     # 互斥：`updater.sh now` 和 daemon 的 tick 可能同时跑，而下面的临时文件都是固定名
     # （.rel.json / .rel1.json / .dl.tgz / .staged），互相 rm/截断会解析出空结果。
     _lk="$WORK/.upd.lock"
-    if ! mkdir "$_lk" 2>/dev/null; then
-        _lp=$(tr -dc '0-9' < "$_lk/pid" 2>/dev/null)
-        if [ -z "$_lp" ] || ! kill -0 "$_lp" 2>/dev/null; then
-            rmdir "$_lk" 2>/dev/null
-            mkdir "$_lk" 2>/dev/null
+    # ⛔ 判据必须是「我这次 mkdir 成功了没有」，不是「锁目录存不存在」——
+    #    后者在锁被别人持有时同样为真，互斥完全失效：`updater.sh now` 与 daemon 的
+    #    tick 会同时读写 .rel.json / .dl.tgz / .staged 这组固定临时文件。
+    _lk_mine=0
+    if mkdir "$_lk" 2>/dev/null; then
+        _lk_mine=1
+    else
+        # ⚠ 先 cat 再过滤：`< 文件 2>/dev/null` 里 `<` 先失败、重定向还没生效，
+        #   pid 文件不存在时 mksh 会往 stderr 打一行 cannot open（与 action.sh 同一条坑）。
+        _lp=$(cat "$_lk/pid" 2>/dev/null | tr -dc '0-9')
+        # pid 会被复用，必须校验 cmdline（与 watchdog / dnsd 同一套口径）
+        if [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null &&
+           grep -q 'updater\.sh' "/proc/$_lp/cmdline" 2>/dev/null; then
+            say "另一轮更新正在进行（pid $_lp），跳过"
+            return 3
         fi
+        # 持有者已退出：清掉残留后重抢一次
+        rm -f "$_lk/pid" 2>/dev/null
+        rmdir "$_lk" 2>/dev/null
+        mkdir "$_lk" 2>/dev/null && _lk_mine=1
     fi
-    [ -d "$_lk" ] || { say "另一轮更新正在进行，跳过"; return 3; }
+    [ "$_lk_mine" = "1" ] || { say "另一轮更新正在进行，跳过"; return 3; }
     printf '%s\n' "$$" > "$_lk/pid" 2>/dev/null
-    trap 'rmdir "$_lk" 2>/dev/null' EXIT INT TERM HUP
+    # ⛔ 必须先删 pid 再 rmdir：目录里有文件时 rmdir 永远 ENOTEMPTY，
+    #    锁会永久残留，之后每一轮都判「另一轮正在进行」。
+    trap 'rm -f "$_lk/pid" 2>/dev/null; rmdir "$_lk" 2>/dev/null' EXIT INT TERM HUP
 
     ag2a_rotate "$LOG" 262144
 
@@ -511,7 +544,8 @@ tick() {
     case "$_rc" in
         0 | 10) printf '%s\n' "$_slot" > "$STAMP" 2>/dev/null
                 rm -f "$WORK/update.retry" 2>/dev/null ;;
-        2) : ;;
+        # 3 = 另一轮正在跑，不是失败，别记 retry（否则会白等 1 小时）
+        2 | 3) : ;;
         *)      _rt=$(date +%s 2>/dev/null)
                 case "$_rt" in '' | *[!0-9]*) _rt=$_now ;; esac
                 printf '%s\n' "$_rt" > "$WORK/update.retry" 2>/dev/null ;;

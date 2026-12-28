@@ -99,6 +99,15 @@ ag2a_widget_installed_ver() {
     echo "$_wiv"
 }
 
+# 伴生 App 是否「确实没装」：pm 可用且 pm path 为空。
+# pm 不可用时返回 1 —— 分不清「没装」和「查不到」，不能据此清 .widget_install_blocked。
+ag2a_widget_absent() {
+    _wq=$(command -v pm 2>/dev/null)
+    [ -n "$_wq" ] || _wq=/system/bin/pm
+    [ -x "$_wq" ] || return 1
+    [ -z "$("$_wq" path "$AG2A_WIDGET_PKG" 2>/dev/null | head -n1)" ]
+}
+
 # 安装/升级伴生 App；输出 installed / up_to_date / no_apk / no_pm / timeout /
 # signature_mismatch: <原因> / failed: <原因>。
 # 已安装 versionCode >= 模块内置版本时跳过；安装带 90s 超时，防止安装器弹窗卡死刷入流程。
@@ -325,11 +334,20 @@ ag2a_port_listen() {
     case "$_pt" in '' | *[!0-9]*) return 1 ;; esac
     _hx=$(printf '%04X' "$_pt" 2>/dev/null)
     [ -n "$_hx" ] || return 1
+    # ⚠ 与 ag2a_dns_listen 同一条坑：awk 把命令行上打不开的文件当致命错误，
+    #   少数内核裁掉 tcp6 时整个判定会失败 ⇒ 端口明明在听也误报「没监听」。
+    #   先把存在的表挑出来再交给 awk。
+    _fl=""
+    for _f in /proc/net/tcp /proc/net/tcp6; do
+        [ -r "$_f" ] && _fl="$_fl $_f"
+    done
+    [ -n "$_fl" ] || return 1
+    # shellcheck disable=SC2086
     awk -v h="$_hx" '
         FNR == 1 { next }
         $4 == "0A" { n = split($2, a, ":"); if (a[n] == h) { f = 1; exit } }
         END { exit(f ? 0 : 1) }
-    ' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+    ' $_fl 2>/dev/null
 }
 
 # 看门狗的 pid；没在跑则返回非 0。
@@ -396,6 +414,14 @@ ag2a_rotate() {
     tail -c $((_max / 4)) "$_f" > "$_f.tmp" 2>/dev/null && mv -f "$_f.tmp" "$_f"
 }
 
+# JSON 字符串转义：先转义反斜杠再转义双引号，并剔除控制字符。
+# ⛔ 用户名/密码是直接拼进 JSON 的：不转义时含 " 或 \ 的密码会生成非法 JSON，
+#    /api/panel/setup 直接拒绝，表现为「设了密码但面板一直停在创建账号页」，
+#    而且只在 seed.log 里留一行，用户根本看不到。
+ag2a_json_escape() {
+    printf '%s' "$1" | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
 # ---------- 管理员播种 ----------
 # 用 POST /api/panel/setup 建管理员（CAPTCHA_ENABLED=0 时免人机验证）。
 # 返回 0=建好 1=还没建好（未监听/被拒）3=库里已有管理员。
@@ -404,7 +430,10 @@ ag2a_seed_admin() {
     _port=$1
     [ -n "$_port" ] || return 1
     [ -f "$WORK/admin.json" ] && return 3
-    _body="{\"username\":\"$AG2A_ADMIN_USER\",\"password\":\"$AG2A_ADMIN_PASSWORD\"}"
+    _body="{\"username\":\"$(ag2a_json_escape "$AG2A_ADMIN_USER")\",\"password\":\"$(ag2a_json_escape "$AG2A_ADMIN_PASSWORD")\"}"
+    # Content-Length 必须是**字节数**：${#_body} 在 mksh 里数的是字符，
+    # 密码含中文等多字节字符时长度偏小，请求体被截断 ⇒ 建号失败。
+    _blen=$(printf '%s' "$_body" | wc -c | tr -d ' ')
     _out=""
     if command -v curl >/dev/null 2>&1; then
         _out=$(curl -s --noproxy '*' --max-time 8 -X POST -H 'Content-Type: application/json' \
@@ -412,7 +441,7 @@ ag2a_seed_admin() {
     elif [ -n "$AG2A_BUSYBOX" ]; then
         # 用 busybox nc 发 POST（busybox wget 只有 GET，dash 没 /dev/tcp）
         _out=$(printf 'POST /api/panel/setup HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
-                   "${#_body}" "$_body" \
+                   "$_blen" "$_body" \
                | "$AG2A_BUSYBOX" nc 127.0.0.1 "$_port" 2>/dev/null | sed '1,/^$/d')
     else
         return 1
@@ -494,7 +523,6 @@ ag2a_write_resolv() {
 #   open/fopen/stat 全都拦不到。不要再往那个方向做。
 ag2a_resolv_env() {
     ag2a_write_resolv >/dev/null 2>&1
-    return 0
 }
 
 # 执行位自愈（3.5.0 及以前那代的 dnsproxy）。目录可能不存在，静默失败。

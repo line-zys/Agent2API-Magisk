@@ -48,6 +48,9 @@ object WidgetStateStore {
     const val ALT_PORT = 52018
     const val DEFAULT_RANGE = "today"
 
+    /** 乐观 loading 的最长有效期：Worker 被系统杀掉时不至于让组件永久转圈。 */
+    private const val LOADING_STALE_MS = 90_000L
+
     /** 与上游 /api/stats/summary 的 range 白名单一致（不含需要起止日期的 custom）。 */
     val RANGES = listOf("today", "yesterday", "7", "month", "all")
 
@@ -156,7 +159,8 @@ object WidgetStateStore {
         val baseState = saved ?: WidgetState()
         // 已配置但该区间尚未缓存任何数据时，先显示加载态，避免闪一屏 0。
         val loading = if (saved != null) {
-            saved.loading
+            saved.loading && saved.loadingAt > 0L &&
+                System.currentTimeMillis() - saved.loadingAt <= LOADING_STALE_MS
         } else {
             configured && baseState.error == null && !baseState.needLogin
         }
@@ -296,7 +300,11 @@ object WidgetStateStore {
     /** 写入某个统计区间的缓存（不会改动默认区间或其它区间）。 */
     suspend fun writeRangeState(context: Context, state: WidgetState) {
         val range = normalizeRange(state.rangeKey)
-        val cleaned = state.copy(rangeKey = range, rangeLabel = rangeLabel(range))
+        val cleaned = state.copy(
+            rangeKey = range,
+            rangeLabel = rangeLabel(range),
+            loadingAt = if (state.loading) System.currentTimeMillis() else 0L,
+        )
         context.widgetDataStore.edit { it[stateKey(range)] = cleaned.toJson() }
     }
 

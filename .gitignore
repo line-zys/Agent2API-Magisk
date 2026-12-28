@@ -13,3 +13,8 @@ notes.md
 
 # dnsstub：CI 用 aarch64 gcc 从 src/dnsfix/dnsstub.c 现编，二进制不入库
 src/bin/
+
+# 签名密钥：一律不入库（CI 从 GitHub Actions secret 解码到 runner 临时目录）
+android-widget/keystore/
+*.jks
+*.keystore

@@ -356,6 +356,10 @@ ui_print " "
 
 # ---------- 伴生小组件 App：刷入即安装（瞬时失败写标记由 service.sh 开机补装） ----------
 if [ -f "$MODPATH/app/Agent2API-Widget.apk" ]; then
+    # 签名迁移：旧签名版本已被用户卸载时清掉 blocked，让本次刷入能重新装上
+    if [ -f "$DATA_DIR/.widget_install_blocked" ] && ag2a_widget_absent; then
+        rm -f "$DATA_DIR/.widget_install_blocked" 2>/dev/null
+    fi
     ui_print "- 正在安装伴生小组件 App（$AG2A_WIDGET_PKG）…"
     _wi=$(ag2a_widget_install 2>/dev/null)
     case "$_wi" in

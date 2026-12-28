@@ -42,7 +42,12 @@ else
 fi
 PORT=$(ag2a_get_port)
 [ -n "$PORT" ] || PORT=${AG2A_DEFAULT_PORT:-3065}
-ST="$ST · $IP:$PORT"
+# 未运行时 IP 为空，直接拼会得到「未运行 · :3065」这种缺主机的地址
+if [ -n "$IP" ]; then
+    ST="$ST · $IP:$PORT"
+else
+    ST="$ST · 端口 $PORT"
+fi
 # 点「执行」重启后管理器会**自己退回列表**（APatch 的 ExecuteAPMActionScreen 成功即
 # popBackStack，脚本控制不了），所以结果只能看这一行：把启动时刻写进来，时间变了就是重启成功。
 # ⚠ 时刻取**网关进程自己的启动时间**（date -r /proc/<pid>），不是「本次刷新的时间」：

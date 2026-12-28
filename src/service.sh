@@ -29,6 +29,13 @@ done
 WORK=$(ag2a_data_dir)
 mkdir -p "$WORK" "$WORK/debug" 2>/dev/null
 
+# 签名迁移自愈：用户按提示卸载了旧签名的伴生 App 之后，blocked 标记必须自动失效，
+# 否则补装永远不再尝试，只能靠重刷模块才能恢复。
+if [ -f "$WORK/.widget_install_blocked" ] && ag2a_widget_absent; then
+    rm -f "$WORK/.widget_install_blocked" 2>/dev/null
+    : > "$WORK/.widget_install_pending" 2>/dev/null
+fi
+
 # ---------- 伴生小组件 App 开机补装 ----------
 # customize.sh 刷入时安装失败（管理器环境没有 pm / 安装被占用 / 超时等）会留下
 # .widget_install_pending；这里用独立会话 + 锁文件在开机完成后补装一次。

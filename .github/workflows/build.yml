@@ -115,13 +115,26 @@ jobs:
           file src/spawnhook/libspawnhook.so || true
           # 防呆：必须是 aarch64（dnsstub 还得是静态 ELF），否则模块在手机上根本起不来
           python3 - <<'PYEOF'
-          import sys, struct
+          import sys
           for path, need_static in (("src/bin/dnsstub", True),
                                     ("src/spawnhook/libspawnhook.so", False)):
               d = open(path, "rb").read()
               if d[:4] != b"\x7fELF" or int.from_bytes(d[18:20], "little") != 0xB7:
                   sys.exit(path + " 不是 aarch64 ELF")
-              print(path, "aarch64 ok", len(d), "bytes")
+              # need_static 以前只声明不使用：注释说「dnsstub 还得是静态 ELF」，
+              # 实际根本没校验。动态链接的 dnsstub 在 Android 上找不到 loader，直接起不来。
+              if need_static:
+                  e_type = int.from_bytes(d[16:18], "little")
+                  phoff = int.from_bytes(d[32:40], "little")
+                  phentsize = int.from_bytes(d[54:56], "little")
+                  phnum = int.from_bytes(d[56:58], "little")
+                  interps = sum(
+                      1 for i in range(phnum)
+                      if int.from_bytes(d[phoff + i * phentsize:phoff + i * phentsize + 4], "little") == 3
+                  )
+                  if e_type != 2 or interps:
+                      sys.exit("%s 不是静态 ELF（e_type=%d，PT_INTERP %d 段）" % (path, e_type, interps))
+              print(path, "aarch64 ok", len(d), "bytes", "static" if need_static else "shared")
           PYEOF
 
       - name: Set up JDK 17（伴生小组件 App）
@@ -143,9 +156,36 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      # 仓库不再内置 keystore（旧版是公开 debug key，任何人都能同签名覆盖安装）。
+      # 密钥只从 secret 解码到 runner 临时目录，不落仓库、不进 artifact。
+      - name: 解码伴生 App 签名密钥
+        if: steps.up.outputs.skip != '1'
+        env:
+          KS_B64: ${{ secrets.AG2A_WIDGET_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.AG2A_WIDGET_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.AG2A_WIDGET_KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.AG2A_WIDGET_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for v in KS_B64 KS_PASS KS_ALIAS KS_KEYPASS; do
+            if [ -z "${!v}" ]; then
+              echo "::error::缺少 secret ${v}，无法为伴生 App 签名（仓库不再内置 keystore）"
+              exit 1
+            fi
+          done
+          ks="$RUNNER_TEMP/ag2a-widget.jks"
+          printf '%s' "$KS_B64" | base64 -d > "$ks"
+          chmod 600 "$ks"
+          keytool -list -keystore "$ks" -storepass "$KS_PASS" -alias "$KS_ALIAS" >/dev/null
+          echo "AG2A_WIDGET_KEYSTORE_FILE=$ks" >> "$GITHUB_ENV"
+
       - name: 构建伴生小组件 APK（release）
         if: steps.up.outputs.skip != '1'
         working-directory: android-widget
+        env:
+          AG2A_WIDGET_KEYSTORE_PASSWORD: ${{ secrets.AG2A_WIDGET_KEYSTORE_PASSWORD }}
+          AG2A_WIDGET_KEY_ALIAS: ${{ secrets.AG2A_WIDGET_KEY_ALIAS }}
+          AG2A_WIDGET_KEY_PASSWORD: ${{ secrets.AG2A_WIDGET_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --console=plain
 
       - name: 打包

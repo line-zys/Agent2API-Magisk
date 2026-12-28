@@ -69,27 +69,18 @@ internal object WidgetInteraction {
             WidgetStateStore.defaultRange(ctx)
         }
         val requested = (newRange ?: currentRange).takeIf { it in WidgetStateStore.RANGES } ?: currentRange
-        val targetCached = WidgetStateStore.readRangeStateOrNull(ctx, requested)
         val targetResolved = WidgetStateStore.readResolvedState(ctx, requested)
-        val source = WidgetStateStore.readResolvedState(ctx, currentRange)
-        // 目标区间有缓存则直接在其上显示 loading；没有则先借用当前区间数据占位，避免闪空/闪 0。
-        val optimistic = if (targetCached != null) {
-            targetResolved.copy(loading = true, error = null)
-        } else {
-            source.copy(
-                loading = true,
-                error = null,
-                rangeKey = requested,
-                rangeLabel = WidgetStateStore.rangeLabel(requested),
-            )
-        }
+        // 只在目标区间自己的状态上置 loading。
+        // ⛔ 不要借用其它区间的数字占位后落盘：缓存 key 是目标区间，一旦本次刷新失败，
+        //    就会永久留下「本月标签 + 今天数字」这种对不上的数据。
+        val optimistic = targetResolved.copy(loading = true, error = null)
         if (newRange != null && validId) {
             WidgetStateStore.setWidgetRange(ctx, appWidgetId, requested)
         }
         WidgetStateStore.writeRangeState(ctx, optimistic)
         updateAllWidgets(ctx)
         if (!RefreshScheduler.requestImmediate(ctx, requested)) {
-            val fallbackError = targetResolved.error ?: source.error ?: "无法启动刷新"
+            val fallbackError = targetResolved.error ?: "无法启动刷新"
             WidgetStateStore.writeRangeState(
                 ctx,
                 optimistic.copy(loading = false, error = fallbackError),
