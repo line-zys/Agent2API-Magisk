@@ -50,7 +50,7 @@ CUR="$(cat UPSTREAM 2>/dev/null | tr -d ' \r\n' || true)"
 LASTV="$(cat LAST_VERSION 2>/dev/null | tr -d ' \r\n' || true)"
 # 内容指纹包含伴生小组件 App 源码/资源/签名配置：只改 widget 时也要重出模块包
 WIDGET_FP="$(find android-widget -type d \( -name build -o -name .gradle -o -name dist \) -prune -o -type f ! -name 'local.properties' -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 cat 2>/dev/null | sha256sum | cut -c1-16)"
-FINGER="$({ cat CHANGELOG.md src/*.sh src/module.prop src/webroot/index.html build_module.py scripts/ci/*.sh 2>/dev/null; printf '%s' "$WIDGET_FP"; } | sha256sum | cut -c1-16)"
+FINGER="$({ cat CHANGELOG.md src/*.sh src/module.prop src/webroot/index.html build_module.py scripts/ci/* 2>/dev/null; printf '%s' "$WIDGET_FP"; } | sha256sum | cut -c1-16)"
 LASTF="$(cat LAST_FINGER 2>/dev/null | tr -d ' \r\n' || true)"
 
 echo "上游 tag: $TAG（仓库记录: ${CUR:-空}），本包 prerelease=$PRE"

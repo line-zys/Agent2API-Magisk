@@ -115,26 +115,31 @@ def patch_mobile_js(src):
         return src, False
 
     # 1) 请求头：支持 gatewayKey（只覆盖 x-api-key，不动面板 Authorization）
-    hdr_pat = r's\.apiKey!==void 0&&\((\w+)\["x-api-key"\]=s\.apiKey,(\w+)\.Authorization=`Bearer \$\{s\.apiKey\}`\)'
+    # 选项参数名在不同上游版本可能是 s / l 等，统一用捕获组适配
+    hdr_pat = r'(\w+)\.apiKey!==void 0&&\((\w+)\["x-api-key"\]=\1\.apiKey,(\w+)\.Authorization=`Bearer \$\{\1\.apiKey\}`\)'
     m_hdr = unique_re(hdr_pat, src, "Op headers")
-    hvar = m_hdr.group(1)
-    src = src[:m_hdr.end()] + f',s.gatewayKey!==void 0&&({hvar}["x-api-key"]=s.gatewayKey)' + src[m_hdr.end():]
+    opt_var = m_hdr.group(1)
+    hvar = m_hdr.group(2)
+    src = src[:m_hdr.end()] + f',{opt_var}.gatewayKey!==void 0&&({hvar}["x-api-key"]={opt_var}.gatewayKey)' + src[m_hdr.end():]
 
     # 2) 401 invalid_api_key 时若已指定 gatewayKey，不触发全局跳 Key 页
-    m_401 = unique_re(r's\.apiKey===void 0&&(\w+)\?\.\("key"\)', src, "Op 401 redirect")
-    old_401 = m_401.group(0)
-    new_401 = f's.apiKey===void 0&&s.gatewayKey===void 0&&{m_401.group(1)}?.("key")'
+    m_401 = unique_re(r'(\w+)\.apiKey===void 0&&(\w+)\?\.\("key"\)', src, "Op 401 redirect")
+    opt2 = m_401.group(1)
+    new_401 = f'{opt2}.apiKey===void 0&&{opt2}.gatewayKey===void 0&&{m_401.group(2)}?.("key")'
     src = src[:m_401.start()] + new_401 + src[m_401.end():]
 
     # 3) /api/models/test 封装函数支持第 3 个参数 gatewayKey
     m_tfn = unique_re(
-        r'function (\w+)\(n,s\)\{return (\w+)\("/api/models/test",\{method:"POST",body:n,signal:s\}\)\}',
+        r'function (\w+)\((\w+),(\w+)\)\{return (\w+)\("/api/models/test",\{method:"POST",body:(\w+),signal:(\w+)\}\)\}',
         src, "models/test helper"
     )
-    tfn_name, ye_name = m_tfn.group(1), m_tfn.group(2)
+    tfn_name, ye_name = m_tfn.group(1), m_tfn.group(4)
+    if m_tfn.group(2) != m_tfn.group(5) or m_tfn.group(3) != m_tfn.group(6):
+        sys.exit("models/test helper 参数名与 body/signal 不一致，停止打补丁")
+    p1, p2 = m_tfn.group(2), m_tfn.group(3)
     new_tfn = (
-        f'function {tfn_name}(n,s,o){{return {ye_name}("/api/models/test",'
-        '{method:"POST",body:n,signal:s,...o?{gatewayKey:o}:{}})}'
+        'function ' + tfn_name + '(' + p1 + ',' + p2 + ',o){return ' + ye_name + '("/api/models/test",'
+        '{method:"POST",body:' + p1 + ',signal:' + p2 + ',...o?{gatewayKey:o}:{}})}'
     )
     src = src[:m_tfn.start()] + new_tfn + src[m_tfn.end():]
 
