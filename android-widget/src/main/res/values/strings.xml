@@ -1,15 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Agent2API Widget</string>
-    <string name="widget_description">完整看板 4×4（可拉宽至 6×3）：大字号 Token / 费用、6 段直达区间、环图模型占比、统计条与趋势，独立统计区间</string>
+    <string name="widget_description">完整看板 4×4（可拉宽至 6×3）：大字号 Token / 费用、6 段直达区间、圆环模型占比、统计条与近 14 天折线趋势，独立统计区间</string>
     <string name="widget_mini_label">Agent2API 迷你</string>
-    <string name="widget_mini_description">迷你 2×2 / 3×2：大字号 Token / 预估费用；3×2 显示请求/成功率/活跃摘要、14 天趋势与 6 段直达区间，可独立切换统计区间</string>
+    <string name="widget_mini_description">迷你 2×2 / 3×2：大字号 Token / 预估费用；3×2 显示请求/成功率/活跃摘要、月度日历热力图与 6 段直达区间，可独立切换统计区间</string>
     <string name="widget_wide_label">Agent2API 横向</string>
-    <string name="widget_wide_description">横向 4×2：大字号 Token / 费用、Top 模型占比，拉高自动补趋势与 6 段直达区间，独立统计区间</string>
+    <string name="widget_wide_description">横向 4×2：大字号 Token / 费用、Top 模型占比，拉高自动补近 14 天折线趋势与 6 段直达区间，独立统计区间</string>
     <string name="widget_full_label">Agent2API 看板</string>
     <string name="widget_loading">加载中…</string>
 
     <string name="cfg_title">配置 Agent2API Widget</string>
+    <string name="cfg_eyebrow">GATEWAY SETUP</string>
+    <string name="cfg_subtitle">连接本机网关并登录管理员账号</string>
+    <string name="cfg_section_connection">网关连接</string>
+    <string name="range_today">今天</string>
+    <string name="range_yesterday">昨天</string>
+    <string name="range_7">近 7 天</string>
+    <string name="range_month">本月</string>
+    <string name="range_all">全部</string>
     <string name="cfg_port_hint">网关端口（默认 3065，备选 52018）</string>
     <string name="cfg_port_detected">已检测到本机网关（端口 %1$d）</string>
     <string name="cfg_user_hint">管理员用户名</string>
@@ -29,7 +37,23 @@
     <string name="cfg_ok">登录成功，已注册自动刷新</string>
     <string name="cfg_note">密码不落盘；登录后仅用 Android Keystore 加密保存 access/refresh 令牌。验证码（ALTCHA）会自动求解。</string>
 
+    <string name="home_eyebrow">CONTROL CENTER</string>
     <string name="home_title">Agent2API Widget</string>
+    <string name="home_gateway_title">网关状态</string>
+    <string name="home_add_title">添加到桌面</string>
+    <string name="home_add_subtitle">点击自动添加；若系统拦截，可展开下方手动步骤</string>
+    <string name="home_appearance_title">外观风格</string>
+    <string name="home_appearance_subtitle">全局生效 · 立即刷新所有已添加的小组件</string>
+    <string name="home_style_graphite">石墨玻璃</string>
+    <string name="home_style_graphite_desc">沉稳通透的深色玻璃质感，默认风格</string>
+    <string name="home_style_liquid">液态玻璃</string>
+    <string name="home_style_liquid_desc">半透明磨砂与高光折射，不透明度可调</string>
+    <string name="home_opacity_title">液态玻璃透明度</string>
+    <string name="home_opacity_hint_clear">清透</string>
+    <string name="home_opacity_hint_solid">厚实</string>
+    <string name="home_preset_clear">清透 70%</string>
+    <string name="home_preset_balanced">均衡 85%</string>
+    <string name="home_preset_solid">厚实 100%</string>
     <string name="home_subtitle">本机网关用量桌面小组件</string>
     <string name="home_not_configured">当前状态：尚未配置</string>
     <string name="home_config_status">当前配置：端口 %1$d · 账号 %2$s\n最近更新：%3$s</string>
@@ -38,11 +62,11 @@
     <string name="home_auto_mini">添加迷你 2×2</string>
     <string name="home_auto_wide">添加横向 4×2</string>
     <string name="home_manual_title">手动添加（HyperOS / MIUI 等）</string>
-    <string name="home_manual">长按桌面空白处 → 添加小部件 / 原子组件 → 找到 Agent2API 的迷你（2×2，可拉成 3×2）、横向（4×2）、看板（4×4，可拉宽成 6×3）三个小组件 → 按需拖到 6×6 桌面；三款都支持任意拉宽 / 拉高，内容会按实际尺寸自动增减，每个组件可独立切换统计区间。若自动添加被系统拦截，请用此方式。</string>
+    <string name="home_manual">长按桌面空白处 → 添加小部件 / 原子组件 → 找到 Agent2API 的迷你（2×2，可拉成 3×2）、横向（4×2）、看板（4×4，可拉宽成 6×3）三个小组件 → 按需拖到 6×6 桌面；三款都支持任意拉宽 / 拉高，内容会按实际尺寸自动增减，每个组件可独立切换统计区间。迷你 3×2 显示当前自然月紧凑热力矩阵，横向与看板显示近 14 天折线趋势；可在上方切换石墨玻璃 / 液态玻璃并调节液态玻璃透明度。若自动添加被系统拦截，请用此方式。</string>
     <string name="home_pinned">已发送添加请求，请在弹窗中确认</string>
     <string name="home_unsupported">系统未响应自动添加，请按下方手动步骤操作</string>
     <string name="home_open_config">打开配置 / 重新登录</string>
-    <string name="home_refresh_now">立即刷新小组件</string>
+    <string name="home_refresh_now">立即刷新</string>
     <string name="home_refresh_queued">已触发刷新，稍后查看桌面小组件</string>
 
     <string name="w_title">Agent2API</string>
@@ -61,6 +85,7 @@
     <string name="w_token_usage">Token 用量</string>
     <string name="w_usage_distribution">用量分布</string>
     <string name="w_trend">Token 趋势</string>
+    <string name="w_heat_title">%1$d 月热力</string>
     <string name="w_other">其他</string>
     <string name="w_requests_compact">请求 %1$s</string>
     <string name="w_success_compact">成功率 %1$s</string>
@@ -69,7 +94,6 @@
         <item>今天</item>
         <item>昨天</item>
         <item>近 7 天</item>
-        <item>近 30 天</item>
         <item>本月</item>
         <item>全部</item>
     </string-array>

@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
 import android.widget.Spinner
 import android.widget.TextView
@@ -17,12 +16,13 @@ import com.linezys.ag2a.widget.data.PanelAuthManager
 import com.linezys.ag2a.widget.data.SecureStore
 import com.linezys.ag2a.widget.data.StatsRepository
 import com.linezys.ag2a.widget.data.WidgetStateStore
+import com.linezys.ag2a.widget.ui.AppWindow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * 首次配置 / 重新登录 / 修改区间：端口（预填上次值或自动探测 3065/52018）、
- * 管理员账号、可选网关 Key、统计区间。
+ * 管理员账号、可选网关 Key、胶囊式统计区间选择。
  * 登录成功后加密保存双令牌（AES-GCM Keystore），不保存明文密码；
  * 注册周期刷新（幂等 KEEP）并触发一次即时刷新。
  */
@@ -30,10 +30,17 @@ class ConfigActivity : ComponentActivity() {
 
     private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
     private var spinnerReady = false
+    private var selectedRangeIndex = 0
+    private lateinit var rangeChips: List<Pair<String, TextView>>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_config)
+        AppWindow.setup(
+            this,
+            findViewById(R.id.root),
+            findViewById(R.id.scroll),
+        )
 
         appWidgetId = intent?.extras?.getInt(
             AppWidgetManager.EXTRA_APPWIDGET_ID,
@@ -50,8 +57,25 @@ class ConfigActivity : ComponentActivity() {
         val rangeSpinner = findViewById<Spinner>(R.id.range)
         val rangeLabel = findViewById<TextView>(R.id.rangeLabel)
         val status = findViewById<TextView>(R.id.status)
-        val loginBtn = findViewById<Button>(R.id.login)
-        val useSavedBtn = findViewById<Button>(R.id.useSaved)
+        val loginBtn = findViewById<TextView>(R.id.login)
+        val useSavedBtn = findViewById<TextView>(R.id.useSaved)
+
+        rangeChips = listOf(
+            "today" to findViewById(R.id.rangeToday),
+            "yesterday" to findViewById(R.id.rangeYesterday),
+            "7" to findViewById(R.id.range7),
+            "month" to findViewById(R.id.rangeMonth),
+            "all" to findViewById(R.id.rangeAll),
+        )
+        rangeChips.forEach { (range, chip) ->
+            chip.setOnClickListener {
+                val index = WidgetStateStore.RANGES.indexOf(range)
+                if (index >= 0 && index != selectedRangeIndex) {
+                    updateRangeChips(index)
+                    rangeSpinner.setSelection(index)
+                }
+            }
+        }
 
         val adapter = ArrayAdapter.createFromResource(
             this,
@@ -83,6 +107,7 @@ class ConfigActivity : ComponentActivity() {
             val rangeIndex = WidgetStateStore.RANGES.indexOf(savedRange).coerceAtLeast(0)
             spinnerReady = true
             rangeSpinner.setSelection(rangeIndex, false)
+            updateRangeChips(rangeIndex)
             if (configured && hasSession && appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                 useSavedBtn.visibility = View.VISIBLE
             }
@@ -102,6 +127,7 @@ class ConfigActivity : ComponentActivity() {
         rangeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (!spinnerReady) return
+                updateRangeChips(position)
                 val range = WidgetStateStore.RANGES.getOrElse(position) { WidgetStateStore.DEFAULT_RANGE }
                 lifecycleScope.launch {
                     val ctx = this@ConfigActivity
@@ -143,12 +169,12 @@ class ConfigActivity : ComponentActivity() {
                 return@setOnClickListener
             }
             val key = keyEt.text.toString().trim()
-            val range = WidgetStateStore.RANGES.getOrElse(rangeSpinner.selectedItemPosition) {
+            val range = WidgetStateStore.RANGES.getOrElse(selectedRangeIndex) {
                 WidgetStateStore.DEFAULT_RANGE
             }
 
-            loginBtn.isEnabled = false
-            useSavedBtn.isEnabled = false
+            setActionEnabled(loginBtn, false)
+            setActionEnabled(useSavedBtn, false)
             status.text = getString(R.string.cfg_logging)
             lifecycleScope.launch {
                 when (val r = PanelAuthManager.login(this@ConfigActivity, port, user, pass, key)) {
@@ -174,15 +200,16 @@ class ConfigActivity : ComponentActivity() {
                     }
                     is LoginResult.Failure -> {
                         status.text = r.message
-                        loginBtn.isEnabled = true
-                        useSavedBtn.isEnabled = true
+                        setActionEnabled(loginBtn, true)
+                        setActionEnabled(useSavedBtn, true)
                     }
                 }
             }
         }
 
         useSavedBtn.setOnClickListener {
-            val range = WidgetStateStore.RANGES.getOrElse(rangeSpinner.selectedItemPosition) {
+            if (!useSavedBtn.isEnabled) return@setOnClickListener
+            val range = WidgetStateStore.RANGES.getOrElse(selectedRangeIndex) {
                 WidgetStateStore.DEFAULT_RANGE
             }
             lifecycleScope.launch {
@@ -199,9 +226,21 @@ class ConfigActivity : ComponentActivity() {
             }
         }
 
-        findViewById<Button>(R.id.addHome).setOnClickListener {
+        findViewById<View>(R.id.addHome).setOnClickListener {
             startActivity(Intent(this, AddToHomeActivity::class.java))
         }
+    }
+
+    private fun updateRangeChips(selectedIndex: Int) {
+        selectedRangeIndex = selectedIndex
+        rangeChips.forEachIndexed { index, (_, chip) ->
+            chip.isSelected = index == selectedIndex
+        }
+    }
+
+    private fun setActionEnabled(view: TextView, enabled: Boolean) {
+        view.isEnabled = enabled
+        view.alpha = if (enabled) 1f else 0.55f
     }
 
     private fun finishWithOk() {

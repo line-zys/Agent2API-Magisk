@@ -13,13 +13,30 @@ android {
         applicationId = "com.linezys.ag2a.widget"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0"
+    }
+
+    signingConfigs {
+        // 固定调试签名：CI 每次生成的默认 debug keystore 都不同，
+        // 模块覆盖安装伴生 APK 时会 INSTALL_FAILED_UPDATE_INCOMPATIBLE；
+        // 这里提交一份公开的固定调试 keystore（store/key 密码都是 android），
+        // 保证每次构建签名一致、升级可覆盖且保留 App 数据。
+        create("companion") {
+            storeFile = rootProject.file("keystore/ag2a-widget.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("companion")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("companion")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

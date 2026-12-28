@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.time.YearMonth
 import java.util.concurrent.TimeUnit
 
 /** 面板会话失效（401 panel_login_required）→ 需重新登录 / 强制续期。 */
@@ -206,6 +207,29 @@ object StatsRepository {
             heat.takeLast(14)
         }
 
+        // 当前自然月每日用量（热力图数据源）：
+        // 上游 heatmap 固定返回含今天在内的 365 天（与 range 无关、缺失日期补零），
+        // 只截取当前自然月缓存；若响应没有 heatmap 则退回 dailyTrend 中属于本月的天。
+        val currentMonth = YearMonth.now().toString() // yyyy-MM
+        val monthTokens = LinkedHashMap<String, Long>()
+        fun collectMonth(arr: org.json.JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val d = arr.optJSONObject(i) ?: continue
+                val date = d.optString("date")
+                if (date.length >= 10 && date.startsWith(currentMonth)) {
+                    monthTokens[date.substring(0, 10)] = d.optLong("tokens", d.optLong("totalTokens", 0L))
+                }
+            }
+        }
+        val heatArr = o.optJSONArray("heatmap")
+        if (heatArr != null && heatArr.length() > 0) {
+            collectMonth(heatArr)
+        } else {
+            collectMonth(o.optJSONArray("dailyTrend"))
+        }
+        val monthDays = monthTokens.entries.sortedBy { it.key }.map { MonthDay(it.key, it.value) }
+
         val models = mutableListOf<RowStat>()
         o.optJSONArray("models")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -247,6 +271,7 @@ object StatsRepository {
             currency = currency,
             exchangeRate = rate,
             trend = trend,
+            monthDays = monthDays,
             topModels = models.take(5),
             modelCount = models.count { it.tokens > 0 },
         )

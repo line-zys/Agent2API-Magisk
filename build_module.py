@@ -5,6 +5,7 @@
 用法: python build_module.py [版本号]
   - 源码壳:  src/           (module.prop / *.sh / customize.sh)
   - arm64 运行集: rootfs/    (usr/local/bin/agent2api-server + lib/*.so + app/ui + etc + usr/share/zoneinfo)
+  - 伴生 App: android-widget/build/outputs/apk/debug/*.apk（先构建 android-widget；缺了直接报错）
   - 产物:    publish/Agent2API-Magisk-v<版本>.zip
 
 rootfs/ 保持镜像内目录结构（usr/local/bin、app/ui、usr/share/zoneinfo），
@@ -143,6 +144,28 @@ def main():
                     os.path.join(ui_dst, "m", "mobile.js")], check=True)
     ui_files = sum(len(f) for _, _, f in os.walk(ui_dst))
 
+    # 3b) 伴生小组件 App：打进模块 app/，刷入时由 customize.sh 用 pm install 自动安装。
+    #     固定签名（android-widget/keystore/ag2a-widget.jks）保证覆盖升级不丢数据。
+    widget_dir = os.path.join(HERE, "android-widget")
+    widget_out = os.path.join(widget_dir, "build", "outputs", "apk", "debug")
+    widget_apks = sorted(
+        f for f in os.listdir(widget_out) if f.endswith(".apk")
+    ) if os.path.isdir(widget_out) else []
+    if not widget_apks:
+        sys.exit("缺少伴生 APK：请先在 android-widget/ 运行 gradle assembleDebug（产物在 %s）" % widget_out)
+    widget_apk = os.path.join(widget_out, widget_apks[0])
+    app_dst = os.path.join(STAGE, "app")
+    os.makedirs(app_dst, exist_ok=True)
+    shutil.copy2(widget_apk, os.path.join(app_dst, "Agent2API-Widget.apk"))
+    # 写 versionCode 供 customize.sh / service.sh 判断是否需要覆盖安装
+    with open(os.path.join(widget_dir, "build.gradle.kts"), "r", encoding="utf-8") as f:
+        m = re.search(r"versionCode\s*=\s*(\d+)", f.read())
+    if not m:
+        sys.exit("读不到 android-widget/build.gradle.kts 的 versionCode")
+    with open(os.path.join(app_dst, "Agent2API-Widget.version"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(m.group(1) + "\n")
+    widget_ver = m.group(1)
+
     # 4) module.prop：换版本号 + 上游版本标注
     #    上游版本**必须**取 CI 传进来的 $UPSTREAM_TAG：从源码里读会一直停在上次手写的那个
     #    （26.10.26_4 之后一直是 beta.4，CI 抓的是 beta.5，列表里就显示成旧的上游版本）。
@@ -213,6 +236,7 @@ def main():
     print("产物: %s" % zip_path)
     print("大小: %.2f MB" % (size / 1048576.0))
     print("ui 文件数: %d" % ui_files)
+    print("伴生 APK: %s (versionCode %s, %.2f MB)" % (os.path.basename(widget_apk), widget_ver, os.path.getsize(widget_apk) / 1048576.0))
     with zipfile.ZipFile(zip_path) as z:
         names = z.namelist()
         print("条目数: %d" % len(names))

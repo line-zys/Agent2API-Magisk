@@ -36,13 +36,16 @@ object WidgetStateStore {
     /** appWidgetId -> range 的 JSON 映射（每个桌面组件独立统计区间）。 */
     private val KEY_WIDGET_RANGES = stringPreferencesKey("widget_ranges_json")
     private val KEY_MIGRATED_V6 = booleanPreferencesKey("migrated_v6")
+    /** v0.7 全局外观：石墨玻璃 / 液态玻璃 + 液态玻璃不透明度（60–100）。 */
+    private val KEY_WIDGET_LOOK = stringPreferencesKey("widget_look")
+    private val KEY_LIQUID_OPACITY = intPreferencesKey("liquid_opacity")
 
     const val DEFAULT_PORT = 3065
     const val ALT_PORT = 52018
     const val DEFAULT_RANGE = "today"
 
     /** 与上游 /api/stats/summary 的 range 白名单一致（不含需要起止日期的 custom）。 */
-    val RANGES = listOf("today", "yesterday", "7", "30", "month", "all")
+    val RANGES = listOf("today", "yesterday", "7", "month", "all")
 
     fun baseUrlFor(port: Int): String = "http://127.0.0.1:$port"
 
@@ -50,7 +53,6 @@ object WidgetStateStore {
         "today" -> "今天"
         "yesterday" -> "昨天"
         "7" -> "近 7 天"
-        "30" -> "近 30 天"
         "month" -> "本月"
         "all" -> "全部"
         else -> range
@@ -162,6 +164,47 @@ object WidgetStateStore {
             .catch { emit(emptyPreferences()) }
             .map { prefs -> resolveState(prefs, widgetRange(prefs, appWidgetId)) }
             .distinctUntilChanged()
+
+    private fun resolveAppearance(prefs: androidx.datastore.preferences.core.Preferences): WidgetAppearance {
+        val look = WidgetLook.fromKey(prefs[KEY_WIDGET_LOOK])
+        val opacity = WidgetAppearance.clampOpacity(
+            prefs[KEY_LIQUID_OPACITY] ?: WidgetAppearance.DEFAULT_OPACITY
+        )
+        return WidgetAppearance(look, opacity)
+    }
+
+    /** 观察全局外观设置；切换风格 / 拖动透明度时活跃的 Glance session 会立即重组。 */
+    fun observeAppearance(context: Context): Flow<WidgetAppearance> =
+        context.widgetDataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { prefs -> resolveAppearance(prefs) }
+            .distinctUntilChanged()
+
+    suspend fun readAppearance(context: Context): WidgetAppearance {
+        val prefs = context.widgetDataStore.data.first()
+        return resolveAppearance(prefs)
+    }
+
+    suspend fun setLook(context: Context, look: WidgetLook) {
+        context.widgetDataStore.edit { prefs ->
+            if (prefs[KEY_WIDGET_LOOK] != look.key) prefs[KEY_WIDGET_LOOK] = look.key
+        }
+    }
+
+    suspend fun setLiquidOpacity(context: Context, opacity: Int) {
+        val clamped = WidgetAppearance.clampOpacity(opacity)
+        context.widgetDataStore.edit { prefs ->
+            if (prefs[KEY_LIQUID_OPACITY] != clamped) prefs[KEY_LIQUID_OPACITY] = clamped
+        }
+    }
+
+    suspend fun setAppearance(context: Context, look: WidgetLook, liquidOpacity: Int) {
+        val clamped = WidgetAppearance.clampOpacity(liquidOpacity)
+        context.widgetDataStore.edit { prefs ->
+            prefs[KEY_WIDGET_LOOK] = look.key
+            prefs[KEY_LIQUID_OPACITY] = clamped
+        }
+    }
 
     suspend fun readWidgetState(context: Context, appWidgetId: Int): WidgetState {
         val prefs = context.widgetDataStore.data.first()

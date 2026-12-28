@@ -23,9 +23,10 @@ enum class WidgetStyle { MINI, WIDE, FULL }
 
 /**
  * 三个独立桌面小组件共用同一套按区间缓存的存储，但每个桌面组件拥有自己的统计区间：
- * - MINI 2x2 / 3x2：iOS 小组件式大字号 Token / 费用速览；3x2 加高版显示统计摘要、趋势与 6 段区间控件
- * - WIDE 4x2：主指标 + 模型分布；拉高/拉宽后自动补趋势、分段区间控件
- * - FULL 4x4：完整看板，含环图分布、统计条、趋势（6x3 下刷新按钮与底栏完整可见）
+ * - MINI 2x2 / 3x2：iOS 小组件式大字号 Token / 费用速览；3x2 加高版显示统计摘要、3×2 紧凑热力矩阵与 6 段区间控件
+ * - WIDE 4x2：主指标 + 模型分布；拉高/拉宽后自动补近 14 天折线趋势、分段区间控件
+ * - FULL 4x4：完整看板，含环图分布、统计条、近 14 天折线趋势（6x3 下刷新按钮与底栏完整可见）
+ * - v0.7 起支持全局两套外观：石墨玻璃（默认）/ 液态玻璃（不透明度可调），由 appearance Flow 即时驱动重组
  *
  * 统一使用 SizeMode.Exact：直接拿到桌面真实尺寸，避免 Responsive 预设尺寸被拉伸后底部留白。
  * 数据在 Glance composition 中通过 DataStore Flow collectAsState 观察：
@@ -49,9 +50,12 @@ abstract class BaseStatsWidget(
         }
         val initialState = WidgetStateStore.readWidgetState(context, appWidgetId)
         val stateFlow = WidgetStateStore.observeWidgetState(context, appWidgetId)
+        val initialAppearance = WidgetStateStore.readAppearance(context)
+        val appearanceFlow = WidgetStateStore.observeAppearance(context)
 
         provideContent {
             val state by stateFlow.collectAsState(initial = initialState)
+            val appearance by appearanceFlow.collectAsState(initial = initialAppearance)
             val slices: List<UsageSlice> = UsageSlices.build(state, 5)
             val donut: Bitmap? = if (
                 style == WidgetStyle.FULL &&
@@ -62,7 +66,13 @@ abstract class BaseStatsWidget(
             } else {
                 null
             }
-            WidgetContent(state = state, style = style, slices = slices, donut = donut)
+            WidgetContent(
+                state = state,
+                style = style,
+                slices = slices,
+                donut = donut,
+                appearance = appearance,
+            )
         }
     }
 

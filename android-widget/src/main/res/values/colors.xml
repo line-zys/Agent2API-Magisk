@@ -38,4 +38,37 @@
     <color name="w_chart_4">#BF5AF2</color>
     <color name="w_chart_5">#FF375F</color>
     <color name="w_chart_other">#94A3B8</color>
+
+    <!-- 月度日历热力图 5 档顺序色阶（0 = 无用量） -->
+    <color name="w_heat_0">#E7EDF5</color>
+    <color name="w_heat_1">#C9E4FF</color>
+    <color name="w_heat_2">#8FC6FF</color>
+    <color name="w_heat_3">#4E9EF5</color>
+    <color name="w_heat_4">#1E6FD9</color>
+    <color name="w_heat_5">#0A4FA8</color>
+
+    <!-- App 玻璃风格 token（浅色） -->
+    <color name="app_aurora_top">#F1F6FF</color>
+    <color name="app_aurora_bottom">#F7F0FB</color>
+    <color name="app_glow_1">#4D78B4FF</color>
+    <color name="app_glow_2">#40FFD59A</color>
+    <color name="app_glow_3">#33C58CFF</color>
+    <color name="app_glass_top">#F2FFFFFF</color>
+    <color name="app_glass_bottom">#CCFFFFFF</color>
+    <color name="app_glass_stroke">#D9FFFFFF</color>
+    <color name="app_inset_fill">#80FFFFFF</color>
+    <color name="app_inset_stroke">#99FFFFFF</color>
+    <color name="app_input_fill">#B3FFFFFF</color>
+    <color name="app_input_stroke">#CCFFFFFF</color>
+    <color name="app_ripple">#1F0A7AFF</color>
+    <color name="app_chip_normal">#99FFFFFF</color>
+    <color name="app_chip_stroke">#CCFFFFFF</color>
+    <color name="app_style_selected_stroke">#0A7AFF</color>
+
+    <!-- 透明磨砂液态玻璃：乳白磨砂雾面 + 细灰边 + 顶部微高光 -->
+    <color name="lg_frost_top">#4DFFFFFF</color>
+    <color name="lg_frost_mid">#38FFFFFF</color>
+    <color name="lg_frost_bottom">#26FFFFFF</color>
+    <color name="lg_border">#29000000</color>
+    <color name="lg_top_line">#66FFFFFF</color>
 </resources>

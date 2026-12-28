@@ -70,6 +70,54 @@ ag2a_modver() {
     echo "$_mv"
 }
 
+# ---------- 伴生小组件 App（模块 app/ 内自带，刷入时 pm install，失败开机补装） ----------
+AG2A_WIDGET_PKG=com.linezys.ag2a.widget
+
+ag2a_widget_apk() {
+    _wa="$MODDIR/app/Agent2API-Widget.apk"
+    if [ -f "$_wa" ]; then echo "$_wa"; fi
+}
+
+ag2a_widget_bundled_ver() {
+    _wv=$(sed -n '1p' "$MODDIR/app/Agent2API-Widget.version" 2>/dev/null | tr -dc '0-9')
+    case "$_wv" in '' | *[!0-9]*) _wv=0 ;; esac
+    echo "$_wv"
+}
+
+# 已安装的伴生 App versionCode；未安装返回 0。pm 不可用时返回 0（交由安装逻辑报错）。
+ag2a_widget_installed_ver() {
+    _wp=$(command -v pm 2>/dev/null)
+    [ -n "$_wp" ] || _wp=/system/bin/pm
+    [ -x "$_wp" ] || { echo 0; return; }
+    _wpath=$("$_wp" path "$AG2A_WIDGET_PKG" 2>/dev/null | head -n1)
+    [ -n "$_wpath" ] || { echo 0; return; }
+    _wiv=$(dumpsys package "$AG2A_WIDGET_PKG" 2>/dev/null | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n1)
+    case "$_wiv" in '' | *[!0-9]*) _wiv=0 ;; esac
+    echo "$_wiv"
+}
+
+# 安装/升级伴生 App；输出 installed / up_to_date / no_apk / no_pm / failed: <原因>
+# 已安装 versionCode >= 模块内置版本时跳过，避免每次开机/刷入重复覆盖。
+ag2a_widget_install() {
+    _wapk=$(ag2a_widget_apk)
+    [ -n "$_wapk" ] || { echo "no_apk"; return 1; }
+    _wpm=$(command -v pm 2>/dev/null)
+    [ -n "$_wpm" ] || _wpm=/system/bin/pm
+    [ -x "$_wpm" ] || { echo "no_pm"; return 1; }
+    _wbv=$(ag2a_widget_bundled_ver)
+    _wiv=$(ag2a_widget_installed_ver)
+    if [ "$_wbv" -gt 0 ] 2>/dev/null && [ "$_wiv" -ge "$_wbv" ] 2>/dev/null; then
+        echo "up_to_date"
+        return 0
+    fi
+    _wout=$("$_wpm" install -r "$_wapk" 2>&1)
+    case "$_wout" in
+        *Success* | *success*) echo "installed"; return 0 ;;
+    esac
+    echo "failed: $(printf '%s' "$_wout" | tr '\n' ' ' | head -c 160)"
+    return 1
+}
+
 # 是否需要把模块目录的 bin/ui 重新同步进 rt（0=需要 1=不需要）。
 # 三种情况要同步：rt 里没有二进制 / 没有版本戳（同步被打断过） / rt 比模块旧。
 # ⚠ 判据必须是「rt 比模块旧」而不是「不相等」：刷完 zip 但还没重启时，

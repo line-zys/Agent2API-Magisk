@@ -16,7 +16,7 @@ class RefreshCallback : ActionCallback {
     }
 }
 
-/** 点击区间标签：在 今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 全部 之间循环并立即切换。 */
+/** 点击区间标签：在 今天 / 昨天 / 近 7 天 / 本月 / 全部 之间循环并立即切换。 */
 class CycleRangeCallback : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val appWidgetId = WidgetInteraction.appWidgetId(context, glanceId)
@@ -29,7 +29,7 @@ class CycleRangeCallback : ActionCallback {
     }
 }
 
-/** 分段控件：直接选中指定统计区间并立即切换（今天 / 昨天 / 7天 / 30天 / 本月 / 全部）。 */
+/** 分段控件：直接选中指定统计区间并立即切换（今天 / 昨天 / 7天 / 本月 / 全部）。 */
 class SetRangeCallback : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val range = parameters[KEY_RANGE] ?: return

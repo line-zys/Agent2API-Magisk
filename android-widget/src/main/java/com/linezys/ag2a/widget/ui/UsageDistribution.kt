@@ -25,9 +25,14 @@ object UsageSlices {
         R.color.w_chart_5,
     )
 
+    /** 小于该占比的模型合并进「其他」，保证圆环每个胶囊分段都有足够弧长。 */
+    private const val MIN_SLICE_FRACTION = 0.04
+
     /**
-     * 从 summary.models（已按 tokens 降序）生成用量分布：
-     * 取头部模型，若与总 Token 有 >=1% 的差额则补“其他”，最多 maxSlices 项。
+     * 从 summary.models（已按 tokens 降序）生成用量分布（v0.7 口径）：
+     * - 占比 < 4% 的模型并入「其他」，不再单独成段；
+     * - 头部模型最多 4 个 +「其他」；若「其他」不足 4% 则并入第一名，避免微小扇区；
+     * - 仅剩一个模型/全部合并时返回单个 100% 扇区。
      */
     fun build(state: WidgetState, maxSlices: Int = 5): List<UsageSlice> {
         val limit = maxSlices.coerceAtLeast(1)
@@ -36,26 +41,50 @@ object UsageSlices {
         val total = maxOf(state.tokens, models.sumOf { it.tokens })
         if (total <= 0L) return emptyList()
 
-        var direct = models.take(limit)
-        var rest = (total - direct.sumOf { it.tokens }).coerceAtLeast(0L)
-        if (rest.toDouble() / total >= 0.01 && direct.size >= limit && limit > 1) {
-            direct = models.take(limit - 1)
-            rest = (total - direct.sumOf { it.tokens }).coerceAtLeast(0L)
-        }
-
-        val slices = mutableListOf<UsageSlice>()
-        direct.forEachIndexed { index, row ->
-            slices.add(
-                UsageSlice(
-                    label = prettyModelLabel(row.label),
-                    tokens = row.tokens,
-                    fraction = row.tokens.toDouble() / total,
-                    colorRes = palette[index % palette.size],
-                )
+        val modelSlices = models.mapIndexed { index, row ->
+            UsageSlice(
+                label = prettyModelLabel(row.label),
+                tokens = row.tokens,
+                fraction = row.tokens.toDouble() / total,
+                colorRes = palette[index % palette.size],
             )
         }
-        if (rest > 0L && rest.toDouble() / total >= 0.01 && slices.size < limit) {
-            slices.add(
+        val major = modelSlices.filter { it.fraction >= MIN_SLICE_FRACTION }
+        if (major.isEmpty()) {
+            return listOf(
+                UsageSlice("其他", total, 1.0, R.color.w_chart_other)
+            )
+        }
+
+        val remainderAll = (total - major.sumOf { it.tokens }).coerceAtLeast(0L)
+        val keepCount: Int
+        val keepAll: Boolean
+        if (major.size < limit) {
+            keepCount = major.size
+            keepAll = true
+        } else if (remainderAll.toDouble() / total < 0.01) {
+            keepCount = limit
+            keepAll = true
+        } else {
+            keepCount = limit - 1
+            keepAll = false
+        }
+
+        val out = major.take(keepCount.coerceAtLeast(1)).toMutableList()
+        var rest = (total - out.sumOf { it.tokens }).coerceAtLeast(0L)
+        if (!keepAll && limit > 1 && out.size > limit - 1) {
+            out.removeAt(out.lastIndex)
+            rest = (total - out.sumOf { it.tokens }).coerceAtLeast(0L)
+        }
+        // 其余（小模型 + 未归因差额）不足 4% 时并入第一名，保持单色阶完整、无微小扇区
+        if (rest > 0L && rest.toDouble() / total < MIN_SLICE_FRACTION) {
+            val first = out[0]
+            val mergedTokens = first.tokens + rest
+            out[0] = first.copy(tokens = mergedTokens, fraction = mergedTokens.toDouble() / total)
+            rest = 0L
+        }
+        if (rest > 0L && out.size < limit) {
+            out.add(
                 UsageSlice(
                     label = "其他",
                     tokens = rest,
@@ -64,11 +93,11 @@ object UsageSlices {
                 )
             )
         }
-        return slices
+        return out
     }
 }
 
-/** 用 Android Canvas 在内存中绘制 iOS 风格环形占比图，再交给 Glance Image 显示。 */
+/** 用 Android Canvas 在内存中绘制统一的圆头胶囊分段环形图，再交给 Glance Image 显示。 */
 object DonutRenderer {
     private const val BITMAP_PX = 200
 
@@ -76,8 +105,9 @@ object DonutRenderer {
         val size = BITMAP_PX
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val stroke = size * 0.14f
-        val inset = stroke / 2f + size * 0.035f
+        // 环宽收窄到 9% 并留出更小的内外边距，让 4% 扇区也能画出完整圆头胶囊而不粘连
+        val stroke = size * 0.09f
+        val inset = stroke / 2f + size * 0.025f
         val rect = RectF(inset, inset, size - inset, size - inset)
         val cx = size / 2f
         val cy = size / 2f
@@ -85,43 +115,35 @@ object DonutRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = stroke
-            strokeCap = Paint.Cap.ROUND
+            strokeCap = Paint.Cap.BUTT
         }
 
-        // 底轨
+        // 低对比度底轨
         paint.color = context.getColor(R.color.w_ring_track)
         canvas.drawCircle(cx, cy, radius, paint)
 
         if (slices.isEmpty()) return bmp
 
-        // 圆头端帽会向外延伸半个线宽，大扇区预留 capDeg 的余量，小扇区回退为平头避免重叠
+        // 单扇区：画完整圆环，不留缺口
+        if (slices.size == 1) {
+            paint.color = context.getColor(slices[0].colorRes)
+            paint.strokeCap = Paint.Cap.BUTT
+            canvas.drawCircle(cx, cy, radius, paint)
+            return bmp
+        }
+
+        // 多扇区：统一圆头 + 等宽环 + 相同角间距（圆头端帽外扩 capDeg，pad 预留端帽 + 半个 gap）
         val capDeg = Math.toDegrees((stroke / 2f / radius).toDouble()).toFloat()
+        val gapDeg = 2.0f
+        val pad = capDeg + gapDeg / 2f
+        paint.strokeCap = Paint.Cap.ROUND
         var start = -90f
         slices.forEach { slice ->
             val sweep = (slice.fraction.coerceIn(0.0, 1.0) * 360.0).toFloat()
-            if (sweep > 0.5f) {
-                paint.color = context.getColor(slice.colorRes)
-                if (slices.size == 1) {
-                    if (sweep >= 359.0f) {
-                        paint.strokeCap = Paint.Cap.ROUND
-                        canvas.drawArc(rect, -90f, 359.9f, false, paint)
-                    } else {
-                        val capPad = (capDeg * 0.5f).coerceAtMost(sweep * 0.2f)
-                        paint.strokeCap = Paint.Cap.ROUND
-                        canvas.drawArc(rect, start + capPad, sweep - 2f * capPad, false, paint)
-                    }
-                } else if (sweep > capDeg * 2f + 4f) {
-                    val gap = 1.6f
-                    val pad = capDeg + gap / 2f
-                    paint.strokeCap = Paint.Cap.ROUND
-                    canvas.drawArc(rect, start + pad, sweep - 2f * pad, false, paint)
-                } else {
-                    val gap = minOf(1.2f, sweep * 0.25f)
-                    paint.strokeCap = Paint.Cap.BUTT
-                    canvas.drawArc(rect, start + gap / 2f, (sweep - gap).coerceAtLeast(0.5f), false, paint)
-                }
-                start += sweep
-            }
+            val pathSweep = (sweep - 2f * pad).coerceAtLeast(0.08f)
+            paint.color = context.getColor(slice.colorRes)
+            canvas.drawArc(rect, start + pad, pathSweep, false, paint)
+            start += sweep
         }
         return bmp
     }

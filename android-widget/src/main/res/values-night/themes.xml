@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Ag2aWidget" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/w_page</item>
+        <item name="android:windowBackground">@color/app_aurora_top</item>
         <item name="android:colorAccent">@color/w_primary</item>
         <item name="android:textColorPrimary">@color/w_text</item>
         <item name="android:textColorSecondary">@color/w_text_secondary</item>
         <item name="android:textColorHint">@color/w_text_tertiary</item>
-        <item name="android:statusBarColor">@color/w_page</item>
-        <item name="android:navigationBarColor">@color/w_page</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

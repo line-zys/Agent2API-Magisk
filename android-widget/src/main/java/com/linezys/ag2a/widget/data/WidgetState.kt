@@ -9,6 +9,12 @@ data class TrendPoint(
     val tokens: Long,
 )
 
+/** 某一天的 Token 用量（热力图用，date 为 yyyy-MM-dd）。 */
+data class MonthDay(
+    val date: String,
+    val tokens: Long,
+)
+
 /** 排行榜单行（来自 models[]）。 */
 data class RowStat(
     val label: String,
@@ -43,6 +49,8 @@ data class WidgetState(
     val currency: String = "usd",
     val exchangeRate: Double = 7.2,
     val trend: List<TrendPoint> = emptyList(),
+    /** 当前自然月每日 Token 用量（热力图独立于区间缓存，由月统计刷新写入）。 */
+    val monthDays: List<MonthDay> = emptyList(),
     val topModels: List<RowStat> = emptyList(),
     /** 当前区间内有 token 用量的模型总数（topModels 只缓存前 5 条）。 */
     val modelCount: Int = 0,
@@ -73,6 +81,11 @@ data class WidgetState(
                 put(JSONObject().put("label", it.label).put("tokens", it.tokens))
             }
         })
+        o.put("monthDays", JSONArray().apply {
+            monthDays.forEach {
+                put(JSONObject().put("date", it.date).put("tokens", it.tokens))
+            }
+        })
         o.put("topModels", JSONArray().apply {
             topModels.forEach {
                 put(
@@ -98,6 +111,16 @@ data class WidgetState(
                     for (i in 0 until arr.length()) {
                         val t = arr.optJSONObject(i) ?: continue
                         trend.add(TrendPoint(t.optString("label"), t.optLong("tokens")))
+                    }
+                }
+                val monthDays = mutableListOf<MonthDay>()
+                o.optJSONArray("monthDays")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val d = arr.optJSONObject(i) ?: continue
+                        val date = d.optString("date")
+                        if (date.isNotBlank()) {
+                            monthDays.add(MonthDay(date, d.optLong("tokens", 0L)))
+                        }
                     }
                 }
                 val models = mutableListOf<RowStat>()
@@ -135,6 +158,7 @@ data class WidgetState(
                     currency = o.optString("currency", "usd"),
                     exchangeRate = o.optDouble("exchangeRate", 7.2),
                     trend = trend,
+                    monthDays = monthDays,
                     topModels = models,
                     modelCount = o.optInt("modelCount", 0),
                 )
