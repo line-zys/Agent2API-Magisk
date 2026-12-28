@@ -1,7 +1,6 @@
 package com.linezys.ag2a.widget
 
 import android.content.Context
-import androidx.glance.appwidget.updateAll
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.linezys.ag2a.widget.data.ApiHttpException
@@ -88,6 +87,6 @@ class StatsRefreshWorker(
 
     private suspend fun publish(context: Context, state: WidgetState) {
         WidgetStateStore.writeState(context, state)
-        StatsWidget().updateAll(context)
+        updateAllWidgets(context)
     }
 }

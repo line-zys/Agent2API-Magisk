@@ -26,10 +26,11 @@ fun TrendBars(
     points: List<TrendPoint>,
     modifier: GlanceModifier,
     barHeight: Dp,
+    emptyFontSp: Int = 9,
 ) {
     if (points.isEmpty()) {
         Box(modifier = modifier.height(barHeight), contentAlignment = Alignment.Center) {
-            Text("暂无趋势数据", style = TextStyle(color = Theme.textTertiary, fontSize = 9.sp), maxLines = 1)
+            Text("暂无趋势数据", style = TextStyle(color = Theme.textTertiary, fontSize = emptyFontSp.sp), maxLines = 1)
         }
         return
     }

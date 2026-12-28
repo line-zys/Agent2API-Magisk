@@ -17,16 +17,43 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Ag2aWidget">
 
-        <!-- 桌面 Widget 入口（Glance） -->
+        <!-- 看板 4x4：完整 KPI + 用量分布环图 + 模型列表 + 趋势 -->
         <receiver
             android:name=".StatsWidgetReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_full_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/stats_widget_info" />
+        </receiver>
+
+        <!-- 迷你 2x2：大字号 Token / 费用速览 -->
+        <receiver
+            android:name=".MiniStatsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_mini_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/stats_widget_mini_info" />
+        </receiver>
+
+        <!-- 横向 4x2：KPI + 模型用量分布 -->
+        <receiver
+            android:name=".WideStatsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_wide_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/stats_widget_wide_info" />
         </receiver>
 
         <!-- 首次配置 / 重新登录 / 修改区间：端口 + 管理员账号 -->

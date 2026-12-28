@@ -6,7 +6,9 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.lifecycle.lifecycleScope
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import kotlinx.coroutines.launch
@@ -30,25 +32,13 @@ class AddToHomeActivity : ComponentActivity() {
         val configStatus = findViewById<TextView>(R.id.configStatus)
 
         findViewById<Button>(R.id.auto).setOnClickListener {
-            val awm = AppWidgetManager.getInstance(this)
-            if (!awm.isRequestPinAppWidgetSupported) {
-                status.text = getString(R.string.home_unsupported)
-                return@setOnClickListener
-            }
-            lifecycleScope.launch {
-                val ok = try {
-                    GlanceAppWidgetManager(this@AddToHomeActivity).requestPinGlanceAppWidget(
-                        StatsWidgetReceiver::class.java,
-                        StatsWidget(),
-                        null,
-                        null,
-                    )
-                } catch (_: Exception) {
-                    false
-                }
-                status.text = getString(if (ok) R.string.home_pinned else R.string.home_unsupported)
-                refreshConfigStatus(configStatus)
-            }
+            pinWidget(StatsWidgetReceiver::class.java, StatsWidget(), status, configStatus)
+        }
+        findViewById<Button>(R.id.autoMini).setOnClickListener {
+            pinWidget(MiniStatsWidgetReceiver::class.java, MiniStatsWidget(), status, configStatus)
+        }
+        findViewById<Button>(R.id.autoWide).setOnClickListener {
+            pinWidget(WideStatsWidgetReceiver::class.java, WideStatsWidget(), status, configStatus)
         }
 
         findViewById<Button>(R.id.openConfig).setOnClickListener {
@@ -59,6 +49,34 @@ class AddToHomeActivity : ComponentActivity() {
             WidgetInitializer.ensure(this)
             RefreshScheduler.requestImmediate(this)
             status.text = getString(R.string.home_refresh_queued)
+        }
+    }
+
+
+    private fun <T : GlanceAppWidgetReceiver> pinWidget(
+        receiver: Class<T>,
+        widget: GlanceAppWidget,
+        status: TextView,
+        configStatus: TextView,
+    ) {
+        val awm = AppWidgetManager.getInstance(this)
+        if (!awm.isRequestPinAppWidgetSupported) {
+            status.text = getString(R.string.home_unsupported)
+            return
+        }
+        lifecycleScope.launch {
+            val ok = try {
+                GlanceAppWidgetManager(this@AddToHomeActivity).requestPinGlanceAppWidget(
+                    receiver,
+                    widget,
+                    null,
+                    null,
+                )
+            } catch (_: Exception) {
+                false
+            }
+            status.text = getString(if (ok) R.string.home_pinned else R.string.home_unsupported)
+            refreshConfigStatus(configStatus)
         }
     }
 

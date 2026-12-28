@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Agent2API Widget</string>
-    <string name="widget_description">本机 Agent2API 网关用量概览（请求 / Token / 预估费用 / 趋势）</string>
+    <string name="widget_description">完整看板 4×4：KPI、Token 用量分布、趋势</string>
+    <string name="widget_mini_label">Agent2API 迷你</string>
+    <string name="widget_mini_description">迷你 2×2：Token 与预估费用大字速览</string>
+    <string name="widget_wide_label">Agent2API 横向</string>
+    <string name="widget_wide_description">横向 4×2：KPI 与模型用量分布</string>
+    <string name="widget_full_label">Agent2API 看板</string>
     <string name="widget_loading">加载中…</string>
 
     <string name="cfg_title">配置 Agent2API Widget</string>
@@ -27,9 +32,11 @@
     <string name="home_not_configured">当前状态：尚未配置</string>
     <string name="home_config_status">当前配置：端口 %1$d · 账号 %2$s\n最近更新：%3$s</string>
     <string name="home_need_relogin">登录已过期，请打开配置重新登录。</string>
-    <string name="home_auto">尝试自动添加</string>
+    <string name="home_auto">添加看板 4×4（推荐）</string>
+    <string name="home_auto_mini">添加迷你 2×2</string>
+    <string name="home_auto_wide">添加横向 4×2</string>
     <string name="home_manual_title">手动添加（HyperOS / MIUI 等）</string>
-    <string name="home_manual">长按桌面空白处 → 添加小部件 / 原子组件 → 找到「Agent2API Widget」→ 拖到桌面。若自动添加被系统拦截，请用此方式。</string>
+    <string name="home_manual">长按桌面空白处 → 添加小部件 / 原子组件 → 找到 Agent2API 的迷你（2×2）、横向（4×2）、看板（4×4）三个小组件 → 按需拖到 6×6 桌面。若自动添加被系统拦截，请用此方式。</string>
     <string name="home_pinned">已发送添加请求，请在弹窗中确认</string>
     <string name="home_unsupported">系统未响应自动添加，请按下方手动步骤操作</string>
     <string name="home_open_config">打开配置 / 重新登录</string>
@@ -49,6 +56,12 @@
     <string name="w_top_model">主力 %1$s</string>
     <string name="w_updated">%1$s 更新</string>
     <string name="w_offline">连接失败</string>
+    <string name="w_token_usage">Token 用量</string>
+    <string name="w_usage_distribution">用量分布</string>
+    <string name="w_trend">Token 趋势</string>
+    <string name="w_other">其他</string>
+    <string name="w_requests_compact">请求 %1$s</string>
+    <string name="w_success_compact">成功率 %1$s</string>
 
     <string-array name="range_labels">
         <item>今天</item>

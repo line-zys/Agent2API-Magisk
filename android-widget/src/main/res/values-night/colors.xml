@@ -15,4 +15,10 @@
     <color name="w_success">#4ADE80</color>
     <color name="w_warning">#FBBF24</color>
     <color name="w_danger">#F87171</color>
+    <color name="w_chart_1">#60A5FA</color>
+    <color name="w_chart_2">#FBBF24</color>
+    <color name="w_chart_3">#34D399</color>
+    <color name="w_chart_4">#A78BFA</color>
+    <color name="w_chart_5">#F472B6</color>
+    <color name="w_chart_other">#94A3B8</color>
 </resources>

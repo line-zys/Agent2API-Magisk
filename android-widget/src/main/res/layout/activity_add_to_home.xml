@@ -48,6 +48,24 @@
             android:text="@string/home_auto"
             android:textColor="@color/w_on_primary" />
 
+        <Button
+            android:id="@+id/autoMini"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/w_primary_soft"
+            android:text="@string/home_auto_mini"
+            android:textColor="@color/w_primary" />
+
+        <Button
+            android:id="@+id/autoWide"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/w_primary_soft"
+            android:text="@string/home_auto_wide"
+            android:textColor="@color/w_primary" />
+
         <TextView
             android:id="@+id/status"
             android:layout_width="match_parent"

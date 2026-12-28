@@ -9,7 +9,7 @@
 - Kotlin，minSdk 26，compileSdk/targetSdk 35
 - WorkManager（周期 15min 保底 + 点击/手动 expedited 即时刷新，配额尽自动 fallback 普通）
 - OkHttp + org.json；DataStore；Android Keystore AES-GCM
-- 趋势图：纯 Glance `Row`/`Box` 柱状条（无 Bitmap/Canvas/ImageProvider）
+- 趋势图：纯 Glance `Row`/`Box` 柱状条；用量分布环图用 Android Canvas 生成 Bitmap 后经 Glance `ImageProvider(Bitmap)` 显示
 
 ## 构建
 需要 JDK 17+ 与 Android SDK（platform 35）。
@@ -20,24 +20,40 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 ```
 > 本仓库未提交 Gradle Wrapper 二进制；CI 使用 Gradle 8.7，本机可用 `gradle wrapper` 生成或直接用 8.7+ 的 `gradle assembleDebug`。
 
-## 安装 / 添加到桌面
+## 安装 / 添加到桌面（适配 6x6 桌面）
 1. 安装 APK。
-2. 打开「Agent2API Widget」应用 → 「尝试自动添加」；
-   HyperOS / MIUI 等若拦截自动添加，按页内手动步骤：长按桌面 → 添加小部件 → Agent2API Widget。
+2. 打开「Agent2API Widget」应用，可直接点：
+   - **添加看板 4×4（推荐）**：完整 KPI + 环形用量分布 + 模型列表 + 趋势；
+   - **添加迷你 2×2**：超大字号 Token 与预估费用速览；
+   - **添加横向 4×2**：KPI + 模型用量分布条。
+   HyperOS / MIUI 等若拦截自动添加，按页内手动步骤：长按桌面 → 添加小部件 →
+   在「Agent2API 迷你 / 横向 / 看板」中任选添加到 6x6 桌面。
 3. 首次配置：网关端口（首次会**自动探测 3065 / 52018**，均可改）+ 管理员用户名/密码 + 统计区间
    （今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 全部）+ 可选网关 API Key。
    登录成功后仅用 Android Keystore（AES-GCM）加密保存 accessToken / refreshToken（含过期时刻），
    不保存明文密码。
 4. 已配置后再次从桌面添加 Widget 时，配置页会提供「使用已保存登录，直接完成」，无需重输密码。
 
-## 交互
-- 三档响应式布局：**2x2**（Token + 预估费用）、**4x2**（请求 / Token / 费用 + 趋势）、
-  **4x4**（2x2 KPI + 趋势 + 模型排行 + 更新时间）。
+## 三个不同小组件与交互
+| 小组件 | 默认尺寸 | 内容（字号已按 6x6 桌面放大） |
+|---|---|---|
+| Agent2API 迷你 | 2×2 | 26–34sp 大号 Token 数、16–18sp 预估费用、请求次数、区间、刷新 |
+| Agent2API 横向 | 4×2（可拉宽到 6×2） | 请求/Token/费用 + 用量分布条（模型名称、占比、比例条） |
+| Agent2API 看板 | 4×4（可拉宽到 6×4） | 请求 / Token / 费用 / 成功率 KPI 卡片 + 环形用量分布 + 模型占比列表 + Token 趋势柱状条 |
+
+- 内容会随实际 `LocalSize` 自适应：4x4 使用两行 KPI + 环形分布 + 模型列表；
+  高度足够时追加 Token 趋势；6x4 自动放大环图、列表与趋势，不再出现原版底部大片空白。
 - 点击 Widget 主体 → 打开 `http://127.0.0.1:<port>/` 面板。
 - 点击右上角 ↻ → `ActionCallback` 即时刷新（expedited，失败 fallback 普通；刷新期间图标变转圈）。
-- 点击区间标签（4x2/4x4）→ 在 今天 → 昨天 → 近 7 天 → 近 30 天 → 本月 → 全部 间循环切换并刷新。
+- 点击区间标签（横向/看板）→ 在 今天 → 昨天 → 近 7 天 → 近 30 天 → 本月 → 全部 间循环切换并刷新。
 - 「重新登录」/「去配置」按钮直接打开配置页；登录过期时显示对应引导页而非空白/全 0。
 - 刷新失败的旧数据仍保留，并在底部显示可读错误；不会静默清空。
+
+## 用量分布口径
+- 数据来自 `GET /api/stats/summary` 的 `models[]`（按 tokens 降序）与 `overview.tokens`。
+- 环形分布最多 5 段：头部模型 + 若与总 Token 差额 ≥1% 则补「其他」；占比按 `tokens / totalTokens`。
+- 配色：`w_chart_1..5` + `w_chart_other`（浅/深色各一套），与面板图表色系一致。
+- 环图在 `provideGlance` 中用 Canvas 生成 256px Bitmap，经 `ImageProvider(bitmap)` 渲染，无第三方图表库。
 
 ## 网络
 明文 HTTP 仅经 `res/xml/network_security_config.xml` 对 `127.0.0.1` / `localhost` 放开，
