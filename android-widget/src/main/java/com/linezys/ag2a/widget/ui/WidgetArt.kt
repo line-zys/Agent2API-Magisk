@@ -6,7 +6,7 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PathEffect
+import android.graphics.DashPathEffect
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -29,9 +29,9 @@ object WidgetBackdropRenderer {
         val density = context.resources.displayMetrics.density
         var bw = (wDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
         var bh = (hDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
-        val area = bw.toFloat() * bh.toFloat()
-        if (area > MAX_PIXELS) {
-            val k = sqrt(MAX_PIXELS / area)
+        val pxArea = bw.toFloat() * bh.toFloat()
+        if (pxArea > MAX_PIXELS) {
+            val k = sqrt(MAX_PIXELS / pxArea)
             bw = (bw * k).roundToInt().coerceAtLeast(1)
             bh = (bh * k).roundToInt().coerceAtLeast(1)
         }
@@ -117,9 +117,9 @@ object SparklineRenderer {
         val density = context.resources.displayMetrics.density
         var bw = (wDp.coerceAtLeast(8f) * density).roundToInt().coerceAtLeast(8)
         var bh = (hDp.coerceAtLeast(8f) * density).roundToInt().coerceAtLeast(8)
-        val area = bw.toFloat() * bh.toFloat()
-        if (area > MAX_PIXELS) {
-            val k = sqrt(MAX_PIXELS / area)
+        val pxArea = bw.toFloat() * bh.toFloat()
+        if (pxArea > MAX_PIXELS) {
+            val k = sqrt(MAX_PIXELS / pxArea)
             bw = (bw * k).roundToInt().coerceAtLeast(8)
             bh = (bh * k).roundToInt().coerceAtLeast(8)
         }
@@ -139,7 +139,7 @@ object SparklineRenderer {
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = max(1f, 0.9f * scale)
         paint.color = withAlpha(accent, 0x38)
-        paint.pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f * scale, 4f * scale), 0f)
+        paint.pathEffect = DashPathEffect(floatArrayOf(3f * scale, 4f * scale), 0f)
         canvas.drawLine(pad, baseY, w - pad, baseY, paint)
         paint.pathEffect = null
 

@@ -448,13 +448,11 @@ private fun MiniBody(state: WidgetState, contentW: Float, contentH: Float) {
         contentW >= 120f -> 14
         else -> 13
     }
-    val showSpark = state.trend.size > 1 && contentH >= 140f && contentW >= 96f
-    val sparkH = when {
-        contentH >= 200f -> 52f
-        contentH >= 165f -> 40f
-        contentH >= 140f -> 30f
-        else -> 22f
-    }
+    // 估算不含趋势线时的固有高度，剩余空间刚好交给趋势线，避免拉伸后留白
+    val baseNoSpark = refreshSize + labelSp * 1.45f + heroSp * 1.4f + costSp * 1.5f + 30f
+    val sparkRoom = contentH - baseNoSpark
+    val showSpark = state.trend.size > 1 && sparkRoom >= 18f && contentW >= 96f
+    val sparkH = sparkRoom.coerceIn(20f, 112f).let { if (showSpark) it else 0f }
 
     Column(modifier = GlanceModifier.fillMaxSize()) {
         Row(
@@ -465,7 +463,7 @@ private fun MiniBody(state: WidgetState, contentW: Float, contentH: Float) {
             Spacer(GlanceModifier.defaultWeight())
             RefreshButton(state, refreshSize, if (tightW) 12 else 13)
         }
-        Spacer(GlanceModifier.defaultWeight(0.12f))
+        Spacer(GlanceModifier.height(2.dp))
         Text(
             "Token 用量",
             style = TextStyle(
@@ -495,10 +493,10 @@ private fun MiniBody(state: WidgetState, contentW: Float, contentH: Float) {
             )
         }
         if (showSpark) {
-            Spacer(GlanceModifier.height(4.dp))
+            Spacer(GlanceModifier.height(3.dp))
             SparklineView(state.trend, contentW, sparkH)
         }
-        Spacer(GlanceModifier.defaultWeight(0.22f))
+        Spacer(GlanceModifier.defaultWeight())
         if (state.error != null) {
             ErrorLine(state.error, maxChars = maxCharsFor(contentW, 10), fontSp = 10)
         } else {
