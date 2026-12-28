@@ -1,8 +1,15 @@
-**本模块 26.12.28_1**　发布于 21:42 UTC+8
+**本模块 26.12.28_2**　发布于 23:46 UTC+8
 
-- 模块 zip 内置伴生小组件 release APK（versionCode 8 / v0.7.1），刷入时 customize.sh 自动 pm install -r --user 0；瞬时失败/超时写标记由 service.sh 开机用 setsid + 锁文件补装一次；签名不一致时提示先卸载旧版并停止无限重试，不再每次开机刷日志。
-- 小组件修复：移除 30 天区间后的 "30" 旧配置迁移到「本月」并清理 state_30；月度热力图改为全局独立缓存（不随区间不一致）、显式 Locale.US、跨月无数据时隐藏；<4% 剩余始终归入「其他」不再放大第一名占比；DataStore 读取异常降级；外观保存改用应用级队列避免退出丢设置；预览卡缓存底板与复用 Paint 减少拖动卡顿；配置页区间切换串行化合并。
-- CI：build.yml 支持 push 到 main 自动出模块包，内容指纹纳入 android-widget/，模块构建改为 assembleRelease。
+- 小组件「同步中/转圈」终于会出现：WidgetState 的 JSON 序列化一直漏掉 loading 字段，写进 DataStore 的乐观加载态读回来恒为 false，v0.5 起主打的「点一下立刻转圈」实际只在某区间从未缓存过时生效。现在补上 loading 并新增 loadingAt，超过 90 秒的加载态自动失效，Worker 被系统杀掉也不会永久转圈。
+- 修自动更新互斥锁完全失效：原判据是「锁目录存不存在」而不是「我有没有抢到锁」，锁被别人持有时同样为真；加上退出时用 rmdir 删含 pid 文件的目录必然失败，锁永久残留。updater.sh now 与 daemon 的 tick 会同时读写同一组固定临时文件。现在以 mkdir 成功与否为唯一判据，持有者按 pid + cmdline 双重校验，退出先删 pid 再 rmdir；rc=3 不再记 1 小时重试。
+- 伴生 App 换成私有签名（v0.7.2 / versionCode 9）：旧版把 debug keystore（口令 android）提交进仓库，任何人都能构造同签名 APK 覆盖安装、读取其中的面板 refreshToken 与网关 API Key。密钥改为只从 GitHub Actions secret 解码到 runner 临时目录，仓库不再内置；release 缺密钥直接构建失败。升级前请先卸载旧的「Agent2API Widget」，卸载后阻塞标记自动失效、下次开机补装。
+- 修 ALTCHA 求解阻塞主线程：最多 500 万次 SHA-256 的纯 CPU 循环原本跑在 lifecycleScope（主线程）上，面板开启验证码时登录必 ANR，现在切到 Dispatchers.Default。
+- 修切换统计区间会串数据：目标区间无缓存时原本借用当前区间的数字并按目标区间落盘，刷新失败就永久留下「本月标签 + 今天数字」。现在只在目标区间自身状态上置加载态。
+- 修设了密码却一直停在「创建账号」页：用户名/密码直接拼进 JSON 未转义，含 " 或 \ 的密码会生成非法 JSON 被服务端拒绝；同时 Content-Length 改用字节数（原来数字符，中文密码会截断请求体）。
+- 修自动更新钟点兜底偏 8 小时：date -d 不可用时的纯算术分支按 UTC 零点对齐，实测把 04:00 算成 12:00。现在用 date +%z 求本地偏移后对齐本地零点。
+- 修 dnsstub 重启后大应答解析失败：TCP 监听没设 SO_REUSEADDR，上一轮的 TIME_WAIT 会让 bind 失败并静默降级成 UDP-only，客户端收到 TC=1 改走 TCP 就无人应答。UDP 仍不设（避免两个实例同绑）。
+- 会话令牌改为一次落盘（access/refresh/过期时刻），避免进程中途被杀留下半截会话；卸载模块时一并 pm uninstall 伴生 App。
+- 杂项：ag2a_resolv_env 不再恒返回成功（失败分支原本是死代码）；ag2a_port_listen 先挑可读的 /proc/net/* 表再交给 awk（无 IPv6 内核上原本整体失败误报「没监听」）；说明行未运行时不再显示 未运行 · :3065；CI 的 ELF 防呆真正校验 dnsstub 是静态链接；去掉 dnsstub.c 的 UTF-8 BOM。
 
 **上游 3.7.7 的改动**
 
