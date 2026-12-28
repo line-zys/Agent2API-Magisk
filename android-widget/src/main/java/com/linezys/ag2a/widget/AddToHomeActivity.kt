@@ -13,12 +13,12 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.lifecycle.lifecycleScope
 import com.linezys.ag2a.widget.data.WidgetAppearance
+import com.linezys.ag2a.widget.data.WidgetAppearanceSaver
 import com.linezys.ag2a.widget.data.WidgetLook
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import com.linezys.ag2a.widget.ui.AppWindow
 import com.linezys.ag2a.widget.ui.StylePreviewView
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -45,7 +45,6 @@ class AddToHomeActivity : ComponentActivity() {
     private lateinit var presetThick: TextView
     private lateinit var gatewayDot: View
     private var appearance = WidgetAppearance()
-    private var saveJob: Job? = null
     private var appearanceTouched = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -162,14 +161,15 @@ class AddToHomeActivity : ComponentActivity() {
         scheduleAppearanceSave(immediate = true)
     }
 
-    /** 合并风格与透明度写入并防抖刷新所有小组件；拖动滑杆时 140ms 合并一次。 */
+    /** 合并风格与透明度写入并防抖刷新所有小组件；使用应用级队列，退出页面也不会丢最后一次修改。 */
     private fun scheduleAppearanceSave(immediate: Boolean) {
-        val target = appearance.normalized()
-        saveJob?.cancel()
-        saveJob = lifecycleScope.launch {
-            if (!immediate) delay(140)
-            WidgetStateStore.setAppearance(applicationContext, target.look, target.liquidOpacity)
-            updateAllWidgets(applicationContext)
+        WidgetAppearanceSaver.schedule(applicationContext, appearance, immediate)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (appearanceTouched) {
+            WidgetAppearanceSaver.flush(applicationContext, appearance)
         }
     }
 
@@ -224,33 +224,41 @@ class AddToHomeActivity : ComponentActivity() {
 
     private fun refreshConfigStatus(view: TextView) {
         lifecycleScope.launch {
-            val configured = WidgetStateStore.isConfigured(this@AddToHomeActivity)
-            if (!configured) {
-                view.text = getString(R.string.home_not_configured)
+            try {
+                val configured = WidgetStateStore.isConfigured(this@AddToHomeActivity)
+                if (!configured) {
+                    view.text = getString(R.string.home_not_configured)
+                    gatewayDot.backgroundTintList =
+                        ContextCompat.getColorStateList(this@AddToHomeActivity, R.color.w_text_tertiary)
+                    return@launch
+                }
+                val state = WidgetStateStore.readState(this@AddToHomeActivity)
+                val port = WidgetStateStore.savedPort(this@AddToHomeActivity)
+                    ?: WidgetStateStore.DEFAULT_PORT
+                val user = WidgetStateStore.username(this@AddToHomeActivity)
+                val updated = if (state.lastUpdated > 0) {
+                    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(state.lastUpdated))
+                } else {
+                    "尚未同步"
+                }
+                view.text = getString(R.string.home_config_status, port, user, updated)
+                if (state.needLogin) {
+                    view.append("\n" + getString(R.string.home_need_relogin))
+                }
+                val dotColor = when {
+                    state.needLogin -> R.color.w_danger
+                    state.error != null -> R.color.w_warning
+                    else -> R.color.w_success
+                }
+                gatewayDot.backgroundTintList =
+                    ContextCompat.getColorStateList(this@AddToHomeActivity, dotColor)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                view.text = getString(R.string.home_read_failed)
                 gatewayDot.backgroundTintList =
                     ContextCompat.getColorStateList(this@AddToHomeActivity, R.color.w_text_tertiary)
-                return@launch
             }
-            val state = WidgetStateStore.readState(this@AddToHomeActivity)
-            val port = WidgetStateStore.savedPort(this@AddToHomeActivity)
-                ?: WidgetStateStore.DEFAULT_PORT
-            val user = WidgetStateStore.username(this@AddToHomeActivity)
-            val updated = if (state.lastUpdated > 0) {
-                SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(state.lastUpdated))
-            } else {
-                "尚未同步"
-            }
-            view.text = getString(R.string.home_config_status, port, user, updated)
-            if (state.needLogin) {
-                view.append("\n" + getString(R.string.home_need_relogin))
-            }
-            val dotColor = when {
-                state.needLogin -> R.color.w_danger
-                state.error != null -> R.color.w_warning
-                else -> R.color.w_success
-            }
-            gatewayDot.backgroundTintList =
-                ContextCompat.getColorStateList(this@AddToHomeActivity, dotColor)
         }
     }
 }

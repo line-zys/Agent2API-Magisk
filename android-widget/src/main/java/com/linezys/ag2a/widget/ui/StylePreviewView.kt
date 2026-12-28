@@ -2,9 +2,10 @@ package com.linezys.ag2a.widget.ui
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
@@ -19,21 +20,57 @@ import kotlin.math.min
 /**
  * 外观风格卡片里的小组件实时预览：
  * 复用小组件同一套底板渲染与 Canvas 绘制，切换风格 / 拖动透明度时立即重绘。
+ * 底板 Bitmap 与 Paint/Typeface 做复用缓存，避免滑杆连续拖动时每帧分配造成掉帧。
  */
 class StylePreviewView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
 
+    private data class BackdropKey(
+        val width: Int,
+        val height: Int,
+        val look: WidgetLook,
+        val opacity: Int,
+        val night: Boolean,
+    )
+
     private var look: WidgetLook = WidgetLook.GRAPHITE
     private var opacity: Int = WidgetAppearance.DEFAULT_OPACITY
+    private var cachedBackdrop: Bitmap? = null
+    private var cachedKey: BackdropKey? = null
+
+    private val scenePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tokenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val costPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val boldTypeface = Typeface.create("sans-serif", Typeface.BOLD)
+    private val sceneClip = Path()
+    private val sceneRect = RectF()
+    private val ringRect = RectF()
+    private val cellRect = RectF()
 
     fun setAppearance(look: WidgetLook, opacity: Int) {
-        val clamped = WidgetAppearance.clampOpacity(opacity)
-        if (this.look == look && this.opacity == clamped) return
+        // 石墨玻璃不使用透明度参数：滑杆变化时不要重绘石墨预览
+        val effectiveOpacity = if (look == WidgetLook.GRAPHITE) {
+            WidgetAppearance.DEFAULT_OPACITY
+        } else {
+            WidgetAppearance.clampOpacity(opacity)
+        }
+        if (this.look == look && this.opacity == effectiveOpacity) return
         this.look = look
-        this.opacity = clamped
+        this.opacity = effectiveOpacity
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        cachedBackdrop?.recycle()
+        cachedBackdrop = null
+        cachedKey = null
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -47,16 +84,16 @@ class StylePreviewView @JvmOverloads constructor(
         val appearance = WidgetAppearance(look, WidgetAppearance.clampOpacity(opacity))
         val palette = WidgetPalettes.of(context, appearance)
         val radiusDp = (min(wDp, hDp) * 0.18f).coerceIn(8f, 18f)
-        // 预览底板：先画一张模拟壁纸（深蓝海面 + 暖光），让清透玻璃的效果在 App 内真实可见
         val radiusPx = radiusDp * density
-        val sceneClip = Path().apply {
-            addRoundRect(RectF(0f, 0f, w, h), radiusPx, radiusPx, Path.Direction.CW)
-        }
-        val scenePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        canvas.save()
-        canvas.clipPath(sceneClip)
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
+
+        // 预览底板：先画一张模拟壁纸（深蓝海面 + 暖光），让清透玻璃的效果在 App 内真实可见
+        sceneClip.reset()
+        sceneClip.addRoundRect(0f, 0f, w, h, radiusPx, radiusPx, Path.Direction.CW)
+        scenePaint.shader = null
+        canvas.save()
+        canvas.clipPath(sceneClip)
         if (night) {
             scenePaint.shader = LinearGradient(
                 0f, 0f, w, h,
@@ -96,20 +133,31 @@ class StylePreviewView @JvmOverloads constructor(
         }
         canvas.restore()
 
-        val backdrop = WidgetBackdropRenderer.render(
-            context = context,
-            wDp = wDp,
-            hDp = hDp,
-            radiusDp = radiusDp,
-            palette = palette,
-            maxPixels = 90_000f,
-        )
-        canvas.drawBitmap(backdrop, null, RectF(0f, 0f, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+        val key = BackdropKey(width, height, look, opacity, night)
+        val backdrop = if (cachedKey == key && cachedBackdrop != null) {
+            cachedBackdrop!!
+        } else {
+            cachedBackdrop?.recycle()
+            val created = WidgetBackdropRenderer.render(
+                context = context,
+                wDp = wDp,
+                hDp = hDp,
+                radiusDp = radiusDp,
+                palette = palette,
+                maxPixels = 90_000f,
+            )
+            cachedBackdrop = created
+            cachedKey = key
+            created
+        }
+        sceneRect.set(0f, 0f, w, h)
+        canvas.drawBitmap(backdrop, null, sceneRect, bitmapPaint)
 
         val padX = w * 0.085f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         // 品牌点 + 标题条
+        paint.shader = null
+        paint.style = Paint.Style.FILL
         paint.color = palette.accentArgb
         val dotR = maxOf(1.5f * density, h * 0.032f)
         canvas.drawCircle(padX + dotR, h * 0.15f, dotR, paint)
@@ -125,17 +173,13 @@ class StylePreviewView @JvmOverloads constructor(
         )
 
         // 主数字 + 费用
-        val tokenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.textArgb
-            textSize = h * 0.27f
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        }
+        tokenPaint.color = palette.textArgb
+        tokenPaint.textSize = h * 0.27f
+        tokenPaint.typeface = boldTypeface
         canvas.drawText("12.4万", padX, h * 0.53f, tokenPaint)
-        val costPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.accentArgb
-            textSize = h * 0.13f
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        }
+        costPaint.color = palette.accentArgb
+        costPaint.textSize = h * 0.13f
+        costPaint.typeface = boldTypeface
         canvas.drawText("预估 ¥3.86", padX, h * 0.70f, costPaint)
 
         // 右侧迷你环：三段占比
@@ -143,14 +187,13 @@ class StylePreviewView @JvmOverloads constructor(
         val ringCy = h * 0.34f
         val ringR = h * 0.15f
         val ringStroke = h * 0.065f
-        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = ringStroke
-            strokeCap = Paint.Cap.ROUND
-        }
+        ringPaint.shader = null
+        ringPaint.style = Paint.Style.STROKE
+        ringPaint.strokeWidth = ringStroke
+        ringPaint.strokeCap = Paint.Cap.ROUND
         ringPaint.color = withAlpha(palette.textArgb, 0x26)
         canvas.drawCircle(ringCx, ringCy, ringR, ringPaint)
-        val ringRect = RectF(ringCx - ringR, ringCy - ringR, ringCx + ringR, ringCy + ringR)
+        ringRect.set(ringCx - ringR, ringCy - ringR, ringCx + ringR, ringCy + ringR)
         val arcs = floatArrayOf(46f, 30f, 20f)
         val colors = intArrayOf(palette.heatArgb[5], palette.heatArgb[4], palette.heatArgb[3])
         var start = -90f
@@ -168,19 +211,16 @@ class StylePreviewView @JvmOverloads constructor(
         val cellH = h * 0.055f
         val top = h * 0.82f
         val levels = intArrayOf(0, 2, 4, 1, 3, 5, 2, 1, 4, 2, 5, 3, 0, 2)
-        val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        cellPaint.shader = null
+        cellPaint.style = Paint.Style.FILL
         for (i in 0 until cols * 2) {
             val row = i / cols
             val col = i % cols
             cellPaint.color = palette.heatArgb[levels[i]]
             val left = padX + col * (cellW + gap)
             val t = top + row * (cellH + gap * 0.8f)
-            canvas.drawRoundRect(
-                RectF(left, t, left + cellW, t + cellH),
-                cellH * 0.35f,
-                cellH * 0.35f,
-                cellPaint,
-            )
+            cellRect.set(left, t, left + cellW, t + cellH)
+            canvas.drawRoundRect(cellRect, cellH * 0.35f, cellH * 0.35f, cellPaint)
         }
     }
 }

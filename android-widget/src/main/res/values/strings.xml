@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Agent2API Widget</string>
-    <string name="widget_description">完整看板 4×4（可拉宽至 6×3）：大字号 Token / 费用、6 段直达区间、圆环模型占比、统计条与近 14 天折线趋势，独立统计区间</string>
+    <string name="widget_description">完整看板 4×4（可拉宽至 6×3）：大字号 Token / 费用、5 段直达区间、圆环模型占比、统计条与近 14 天折线趋势，独立统计区间</string>
     <string name="widget_mini_label">Agent2API 迷你</string>
-    <string name="widget_mini_description">迷你 2×2 / 3×2：大字号 Token / 预估费用；3×2 显示请求/成功率/活跃摘要、月度日历热力图与 6 段直达区间，可独立切换统计区间</string>
+    <string name="widget_mini_description">迷你 2×2 / 3×2：大字号 Token / 预估费用；3×2 显示请求/成功率/活跃摘要、月度日历热力图与 5 段直达区间，可独立切换统计区间</string>
     <string name="widget_wide_label">Agent2API 横向</string>
-    <string name="widget_wide_description">横向 4×2：大字号 Token / 费用、Top 模型占比，拉高自动补近 14 天折线趋势与 6 段直达区间，独立统计区间</string>
+    <string name="widget_wide_description">横向 4×2：大字号 Token / 费用、Top 模型占比，拉高自动补近 14 天折线趋势与 5 段直达区间，独立统计区间</string>
     <string name="widget_full_label">Agent2API 看板</string>
     <string name="widget_loading">加载中…</string>
 
@@ -32,6 +32,7 @@
     <string name="cfg_advanced">高级：网关 API Key（通常留空；仅当统计接口要求 API Key 时填写）</string>
     <string name="cfg_add_home">添加到桌面</string>
     <string name="cfg_port_invalid">端口需为 1024–65535 的数字</string>
+    <string name="cfg_read_failed">读取本地配置失败，请重试</string>
     <string name="cfg_user_empty">请输入管理员用户名</string>
     <string name="cfg_pass_empty">请输入管理员密码</string>
     <string name="cfg_ok">登录成功，已注册自动刷新</string>
@@ -68,6 +69,7 @@
     <string name="home_open_config">打开配置 / 重新登录</string>
     <string name="home_refresh_now">立即刷新</string>
     <string name="home_refresh_queued">已触发刷新，稍后查看桌面小组件</string>
+    <string name="home_read_failed">读取本地状态失败，请稍后重试</string>
 
     <string name="w_title">Agent2API</string>
     <string name="w_refresh">刷新</string>

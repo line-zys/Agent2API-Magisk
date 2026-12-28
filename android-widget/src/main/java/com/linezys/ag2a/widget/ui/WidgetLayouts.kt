@@ -50,6 +50,7 @@ import com.linezys.ag2a.widget.data.WidgetAppearance
 import com.linezys.ag2a.widget.data.WidgetLook
 import com.linezys.ag2a.widget.data.WidgetState
 import java.text.SimpleDateFormat
+import java.time.YearMonth
 import java.util.Date
 import java.util.Locale
 import kotlin.math.floor
@@ -649,7 +650,7 @@ private fun MiniBody(state: WidgetState, contentW: Float, contentH: Float) {
 }
 
 // ---------------------------------------------------------------------------
-// MINI 3x2 加高版：品牌/刷新 + Token/费用 + 统计摘要 + 趋势 + 6 段区间控件
+// MINI 3x2 加高版：品牌/刷新 + Token/费用 + 统计摘要 + 热力矩阵 + 5 段区间控件
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -677,10 +678,13 @@ private fun MiniTallBody(state: WidgetState, contentW: Float, contentH: Float) {
     val segH = 24f
     val heatLabelH = 11f
     val heatLabelGap = 1.5f
-    // 固定区域之外的剩余高度全给紧凑热力矩阵；高度紧时自动压缩，绝不挤掉底部 6 段区间控件。
+    // 固定区域之外的剩余高度全给紧凑热力矩阵；高度紧时自动压缩，绝不挤掉底部 5 段区间控件。
     val heatAvail = contentH - (topH + gap + heroH + gap + statsH + gap +
         heatLabelH + heatLabelGap + segH)
-    val showHeat = state.monthDays.isNotEmpty() && heatAvail >= 14f
+    // 跨月后旧缓存里还是上月日期：当月没有任何一天数据时先隐藏，等下次刷新再显示
+    val currentMonth = YearMonth.now().toString()
+    val hasCurrentMonthData = state.monthDays.any { it.date.startsWith(currentMonth) }
+    val showHeat = hasCurrentMonthData && heatAvail >= 14f
     val heatH = if (showHeat) heatAvail.coerceAtMost(72f) else 0f
 
     Column(modifier = GlanceModifier.fillMaxSize()) {

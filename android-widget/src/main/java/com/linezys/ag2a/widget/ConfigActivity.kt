@@ -17,8 +17,12 @@ import com.linezys.ag2a.widget.data.SecureStore
 import com.linezys.ag2a.widget.data.StatsRepository
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import com.linezys.ag2a.widget.ui.AppWindow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 首次配置 / 重新登录 / 修改区间：端口（预填上次值或自动探测 3065/52018）、
@@ -31,6 +35,10 @@ class ConfigActivity : ComponentActivity() {
     private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
     private var spinnerReady = false
     private var selectedRangeIndex = 0
+    private var rangeChipsEnabled = true
+    private var pendingRange: String? = null
+    private var rangeJob: Job? = null
+    private val rangeMutex = Mutex()
     private lateinit var rangeChips: List<Pair<String, TextView>>
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,6 +77,7 @@ class ConfigActivity : ComponentActivity() {
         )
         rangeChips.forEach { (range, chip) ->
             chip.setOnClickListener {
+                if (!rangeChipsEnabled) return@setOnClickListener
                 val index = WidgetStateStore.RANGES.indexOf(range)
                 if (index >= 0 && index != selectedRangeIndex) {
                     updateRangeChips(index)
@@ -90,37 +99,43 @@ class ConfigActivity : ComponentActivity() {
         )
 
         lifecycleScope.launch {
-            WidgetStateStore.migrateLegacyIfNeeded(this@ConfigActivity)
-            val savedPort = WidgetStateStore.savedPort(this@ConfigActivity)
-            val savedUser = WidgetStateStore.username(this@ConfigActivity)
-            val savedRange = if (configuringWidget) {
-                WidgetStateStore.ensureWidgetRange(this@ConfigActivity, appWidgetId)
-            } else {
-                WidgetStateStore.defaultRange(this@ConfigActivity)
-            }
-            val savedKey = SecureStore.getGatewayKey(this@ConfigActivity)
-            val configured = WidgetStateStore.isConfigured(this@ConfigActivity)
-            val hasSession = SecureStore.getRefreshToken(this@ConfigActivity) != null
-
-            savedUser.takeIf { it.isNotBlank() }?.let { userEt.setText(it) }
-            savedKey?.takeIf { it.isNotBlank() }?.let { keyEt.setText(it) }
-            val rangeIndex = WidgetStateStore.RANGES.indexOf(savedRange).coerceAtLeast(0)
-            spinnerReady = true
-            rangeSpinner.setSelection(rangeIndex, false)
-            updateRangeChips(rangeIndex)
-            if (configured && hasSession && appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                useSavedBtn.visibility = View.VISIBLE
-            }
-
-            if (savedPort != null) {
-                portEt.setText(savedPort.toString())
-            } else {
-                portEt.setText(WidgetStateStore.DEFAULT_PORT.toString())
-                val detected = detectPort()
-                if (detected != null && !isFinishing) {
-                    portEt.setText(detected.toString())
-                    status.text = getString(R.string.cfg_port_detected, detected)
+            try {
+                WidgetStateStore.migrateLegacyIfNeeded(this@ConfigActivity)
+                val savedPort = WidgetStateStore.savedPort(this@ConfigActivity)
+                val savedUser = WidgetStateStore.username(this@ConfigActivity)
+                val savedRange = if (configuringWidget) {
+                    WidgetStateStore.ensureWidgetRange(this@ConfigActivity, appWidgetId)
+                } else {
+                    WidgetStateStore.defaultRange(this@ConfigActivity)
                 }
+                val savedKey = SecureStore.getGatewayKey(this@ConfigActivity)
+                val configured = WidgetStateStore.isConfigured(this@ConfigActivity)
+                val hasSession = SecureStore.getRefreshToken(this@ConfigActivity) != null
+
+                savedUser.takeIf { it.isNotBlank() }?.let { userEt.setText(it) }
+                savedKey?.takeIf { it.isNotBlank() }?.let { keyEt.setText(it) }
+                val rangeIndex = WidgetStateStore.RANGES.indexOf(savedRange).coerceAtLeast(0)
+                spinnerReady = true
+                rangeSpinner.setSelection(rangeIndex, false)
+                updateRangeChips(rangeIndex)
+                if (configured && hasSession && appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    useSavedBtn.visibility = View.VISIBLE
+                }
+
+                if (savedPort != null) {
+                    portEt.setText(savedPort.toString())
+                } else {
+                    portEt.setText(WidgetStateStore.DEFAULT_PORT.toString())
+                    val detected = detectPort()
+                    if (detected != null && !isFinishing) {
+                        portEt.setText(detected.toString())
+                        status.text = getString(R.string.cfg_port_detected, detected)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                status.text = getString(R.string.cfg_read_failed)
             }
         }
 
@@ -129,24 +144,7 @@ class ConfigActivity : ComponentActivity() {
                 if (!spinnerReady) return
                 updateRangeChips(position)
                 val range = WidgetStateStore.RANGES.getOrElse(position) { WidgetStateStore.DEFAULT_RANGE }
-                lifecycleScope.launch {
-                    val ctx = this@ConfigActivity
-                    if (configuringWidget) {
-                        val current = WidgetStateStore.rangeForWidget(ctx, appWidgetId)
-                        if (current == range) return@launch
-                        if (WidgetStateStore.isConfigured(ctx) && SecureStore.getRefreshToken(ctx) != null) {
-                            RefreshScheduler.ensurePeriodic(ctx)
-                            // 只修改当前组件区间，并立即切到该组件目标区间的缓存与刷新。
-                            WidgetInteraction.beginLoadingForWidget(ctx, appWidgetId, range)
-                        } else {
-                            WidgetStateStore.setWidgetRange(ctx, appWidgetId, range)
-                        }
-                    } else {
-                        // 应用入口：只修改“新组件默认区间”，不改已添加组件的独立区间。
-                        val current = WidgetStateStore.defaultRange(ctx)
-                        if (current != range) WidgetStateStore.setDefaultRange(ctx, range)
-                    }
-                }
+                requestRangeChange(range)
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -175,6 +173,7 @@ class ConfigActivity : ComponentActivity() {
 
             setActionEnabled(loginBtn, false)
             setActionEnabled(useSavedBtn, false)
+            setRangeChipsEnabled(false)
             status.text = getString(R.string.cfg_logging)
             lifecycleScope.launch {
                 when (val r = PanelAuthManager.login(this@ConfigActivity, port, user, pass, key)) {
@@ -186,13 +185,15 @@ class ConfigActivity : ComponentActivity() {
                             username = user,
                         )
                         RefreshScheduler.ensurePeriodic(this@ConfigActivity)
-                        if (configuringWidget) {
-                            WidgetInteraction.beginLoadingForWidget(
-                                this@ConfigActivity, appWidgetId, range
-                            )
-                        } else {
-                            WidgetStateStore.setDefaultRange(this@ConfigActivity, range)
-                            RefreshScheduler.requestImmediate(this@ConfigActivity)
+                        rangeMutex.withLock {
+                            if (configuringWidget) {
+                                WidgetInteraction.beginLoadingForWidget(
+                                    this@ConfigActivity, appWidgetId, range
+                                )
+                            } else {
+                                WidgetStateStore.setDefaultRange(this@ConfigActivity, range)
+                                RefreshScheduler.requestImmediate(this@ConfigActivity)
+                            }
                         }
                         status.text = getString(R.string.cfg_ok)
                         delay(450)
@@ -202,6 +203,7 @@ class ConfigActivity : ComponentActivity() {
                         status.text = r.message
                         setActionEnabled(loginBtn, true)
                         setActionEnabled(useSavedBtn, true)
+                        setRangeChipsEnabled(true)
                     }
                 }
             }
@@ -214,13 +216,15 @@ class ConfigActivity : ComponentActivity() {
             }
             lifecycleScope.launch {
                 RefreshScheduler.ensurePeriodic(this@ConfigActivity)
-                if (configuringWidget) {
-                    WidgetInteraction.beginLoadingForWidget(
-                        this@ConfigActivity, appWidgetId, range
-                    )
-                } else {
-                    WidgetStateStore.setDefaultRange(this@ConfigActivity, range)
-                    RefreshScheduler.requestImmediate(this@ConfigActivity)
+                rangeMutex.withLock {
+                    if (configuringWidget) {
+                        WidgetInteraction.beginLoadingForWidget(
+                            this@ConfigActivity, appWidgetId, range
+                        )
+                    } else {
+                        WidgetStateStore.setDefaultRange(this@ConfigActivity, range)
+                        RefreshScheduler.requestImmediate(this@ConfigActivity)
+                    }
                 }
                 finishWithOk()
             }
@@ -235,6 +239,49 @@ class ConfigActivity : ComponentActivity() {
         selectedRangeIndex = selectedIndex
         rangeChips.forEachIndexed { index, (_, chip) ->
             chip.isSelected = index == selectedIndex
+        }
+    }
+
+    /**
+     * 区间切换串行化 + 合并：快速连续点击时只保留最新目标，
+     * 在互斥锁内依次执行，避免多个协程乱序写入导致最终区间与 UI 不一致。
+     */
+    private fun requestRangeChange(range: String) {
+        pendingRange = range
+        if (rangeJob?.isActive == true) return
+        rangeJob = lifecycleScope.launch {
+            while (true) {
+                val next = pendingRange ?: break
+                pendingRange = null
+                rangeMutex.withLock { applyRangeChange(next) }
+            }
+        }
+    }
+
+    private suspend fun applyRangeChange(range: String) {
+        val ctx = this
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            val current = WidgetStateStore.rangeForWidget(ctx, appWidgetId)
+            if (current == range) return
+            if (WidgetStateStore.isConfigured(ctx) && SecureStore.getRefreshToken(ctx) != null) {
+                RefreshScheduler.ensurePeriodic(ctx)
+                // 只修改当前组件区间，并立即切到该组件目标区间的缓存与刷新。
+                WidgetInteraction.beginLoadingForWidget(ctx, appWidgetId, range)
+            } else {
+                WidgetStateStore.setWidgetRange(ctx, appWidgetId, range)
+            }
+        } else {
+            // 应用入口：只修改“新组件默认区间”，不改已添加组件的独立区间。
+            val current = WidgetStateStore.defaultRange(ctx)
+            if (current != range) WidgetStateStore.setDefaultRange(ctx, range)
+        }
+    }
+
+    private fun setRangeChipsEnabled(enabled: Boolean) {
+        rangeChipsEnabled = enabled
+        rangeChips.forEach { (_, chip) ->
+            chip.isEnabled = enabled
+            chip.alpha = if (enabled) 1f else 0.55f
         }
     }
 

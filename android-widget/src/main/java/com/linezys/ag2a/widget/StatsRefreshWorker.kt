@@ -131,6 +131,8 @@ class StatsRefreshWorker(
             when (outcome) {
                 is FetchOutcome.Success -> {
                     WidgetStateStore.writeRangeState(context, outcome.state)
+                    // 热力图数据全局保存一份，独立于各组件统计区间
+                    WidgetStateStore.writeMonthDays(context, outcome.state.monthDays)
                     updateAllWidgets(context)
                 }
                 FetchOutcome.NeedLogin -> {

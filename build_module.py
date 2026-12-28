@@ -5,7 +5,7 @@
 用法: python build_module.py [版本号]
   - 源码壳:  src/           (module.prop / *.sh / customize.sh)
   - arm64 运行集: rootfs/    (usr/local/bin/agent2api-server + lib/*.so + app/ui + etc + usr/share/zoneinfo)
-  - 伴生 App: android-widget/build/outputs/apk/debug/*.apk（先构建 android-widget；缺了直接报错）
+  - 伴生 App: android-widget/build/outputs/apk/release/*.apk（先 gradle assembleRelease；缺了直接报错）
   - 产物:    publish/Agent2API-Magisk-v<版本>.zip
 
 rootfs/ 保持镜像内目录结构（usr/local/bin、app/ui、usr/share/zoneinfo），
@@ -147,12 +147,15 @@ def main():
     # 3b) 伴生小组件 App：打进模块 app/，刷入时由 customize.sh 用 pm install 自动安装。
     #     固定签名（android-widget/keystore/ag2a-widget.jks）保证覆盖升级不丢数据。
     widget_dir = os.path.join(HERE, "android-widget")
-    widget_out = os.path.join(widget_dir, "build", "outputs", "apk", "debug")
+    # 模块分发 release（不可调试）包；签名由 android-widget/build.gradle.kts 的 companion 固定
+    widget_out = os.path.join(widget_dir, "build", "outputs", "apk", "release")
     widget_apks = sorted(
         f for f in os.listdir(widget_out) if f.endswith(".apk")
     ) if os.path.isdir(widget_out) else []
     if not widget_apks:
-        sys.exit("缺少伴生 APK：请先在 android-widget/ 运行 gradle assembleDebug（产物在 %s）" % widget_out)
+        sys.exit("缺少 release 伴生 APK：请先在 android-widget/ 运行 gradle assembleRelease（产物在 %s）" % widget_out)
+    if len(widget_apks) != 1:
+        sys.exit("伴生 APK 不唯一（%s）：请先清理 android-widget/build 后重新 assembleRelease" % ", ".join(widget_apks))
     widget_apk = os.path.join(widget_out, widget_apks[0])
     app_dst = os.path.join(STAGE, "app")
     os.makedirs(app_dst, exist_ok=True)

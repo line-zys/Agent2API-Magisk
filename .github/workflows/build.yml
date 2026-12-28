@@ -3,6 +3,15 @@ name: build
 # 上游一发新版 → 自动抽运行体、打包、发 Release。
 # 版本号：YY.MM.DD_x（北京时间当天第 x 个包），versionCode = YYMMDD*100+x。
 on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'android-widget/**'
+      - 'build_module.py'
+      - 'scripts/ci/**'
+      - 'CHANGELOG.md'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
       upstream:
@@ -134,10 +143,10 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: 构建伴生小组件 APK
+      - name: 构建伴生小组件 APK（release）
         if: steps.up.outputs.skip != '1'
         working-directory: android-widget
-        run: gradle assembleDebug --no-daemon --console=plain
+        run: gradle assembleRelease --no-daemon --console=plain
 
       - name: 打包
         if: steps.up.outputs.skip != '1'

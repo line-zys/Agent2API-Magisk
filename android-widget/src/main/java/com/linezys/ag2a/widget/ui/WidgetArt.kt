@@ -16,6 +16,7 @@ import com.linezys.ag2a.widget.data.TrendPoint
 import com.linezys.ag2a.widget.data.WidgetLook
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -372,7 +373,7 @@ object CalendarHeatmapRenderer {
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        val monthPrefix = String.format("%04d-%02d", meta.year, meta.month)
+        val monthPrefix = String.format(Locale.US, "%04d-%02d", meta.year, meta.month)
         val tokensByDate = HashMap<String, Long>()
         monthDays.forEach { d ->
             if (d.date.startsWith(monthPrefix)) tokensByDate[d.date] = d.tokens
@@ -421,7 +422,7 @@ object CalendarHeatmapRenderer {
             val col = index % 7
             val date = LocalDate.of(meta.year, meta.month, day)
             val future = date.isAfter(today)
-            val dateKey = String.format("%04d-%02d-%02d", meta.year, meta.month, day)
+            val dateKey = String.format(Locale.US, "%04d-%02d-%02d", meta.year, meta.month, day)
             val tokens = tokensByDate[dateKey] ?: 0L
             val level = if (maxTokens <= 0L || tokens <= 0L) {
                 0

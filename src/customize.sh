@@ -354,21 +354,27 @@ ui_print "- 重启设备即自动运行；手动启停: sh /data/adb/modules/ag2
 ui_print "- 卸载: 管理器点卸载（会连 $DATA_DIR 一起删干净；想留数据先 touch $DATA_DIR/keep）"
 ui_print " "
 
-# ---------- 伴生小组件 App：刷入即安装（失败写标记，service.sh 开机补装） ----------
+# ---------- 伴生小组件 App：刷入即安装（瞬时失败写标记由 service.sh 开机补装） ----------
 if [ -f "$MODPATH/app/Agent2API-Widget.apk" ]; then
     ui_print "- 正在安装伴生小组件 App（$AG2A_WIDGET_PKG）…"
     _wi=$(ag2a_widget_install 2>/dev/null)
     case "$_wi" in
         installed)
             ui_print "- 小组件 App 已安装/更新"
-            rm -f "$DATA_DIR/.widget_install_pending" 2>/dev/null ;;
+            rm -f "$DATA_DIR/.widget_install_pending" "$DATA_DIR/.widget_install_blocked" 2>/dev/null ;;
         up_to_date)
             ui_print "- 小组件 App 已是最新版本（versionCode $(ag2a_widget_bundled_ver)）"
+            rm -f "$DATA_DIR/.widget_install_pending" "$DATA_DIR/.widget_install_blocked" 2>/dev/null ;;
+        signature_mismatch:*)
+            ui_print "! 小组件 App 签名与已安装版本不一致，无法覆盖安装"
+            ui_print "  请先在系统设置卸载旧版「Agent2API Widget」，再重启或重新刷入本模块"
+            : > "$DATA_DIR/.widget_install_blocked" 2>/dev/null
             rm -f "$DATA_DIR/.widget_install_pending" 2>/dev/null ;;
         *)
             ui_print "! 小组件 App 暂时未安装（${_wi:-unknown}）"
             ui_print "  重启后会自动重试；也可手动安装：$MODPATH/app/Agent2API-Widget.apk"
-            : > "$DATA_DIR/.widget_install_pending" 2>/dev/null ;;
+            : > "$DATA_DIR/.widget_install_pending" 2>/dev/null
+            rm -f "$DATA_DIR/.widget_install_blocked" 2>/dev/null ;;
     esac
 fi
 ui_print " "

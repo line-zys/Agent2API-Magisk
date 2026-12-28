@@ -1,7 +1,7 @@
 # Agent2API Widget（android-widget/）
 
 本机 Agent2API 网关的 Android 桌面 Widget 伴生 APK。**独立 Gradle 工程**，同时作为 Magisk 模块的伴生 App 随模块发布：
-`build_module.py` 会把构建好的 APK 打进模块 `app/Agent2API-Widget.apk`，刷入时由 `customize.sh` 用 `pm install -r` 自动安装（失败由 `service.sh` 开机补装）；`android-widget.yml` 仍保留独立构建开发版 APK 的工作流。
+`build_module.py` 会把 `gradle assembleRelease` 产出的 release APK 打进模块 `app/Agent2API-Widget.apk`，刷入时由 `customize.sh` 用 `pm install -r` 自动安装（瞬时失败由 `service.sh` 开机补装，签名不一致会提示先卸载旧版）；`android-widget.yml` 仍保留独立构建 debug 开发版 APK 的工作流。
 
 ## 技术栈
 - Jetpack Glance（`androidx.glance:glance-appwidget` 1.1.0，唯一 UI 框架；不引 Compose UI / 图表库）
@@ -9,14 +9,15 @@
 - Kotlin，minSdk 26，compileSdk/targetSdk 35
 - WorkManager（周期 15min 保底 + 点击/手动 expedited 即时刷新，配额尽自动 fallback 普通）
 - OkHttp + org.json；DataStore；Android Keystore AES-GCM
-- 视觉（v0.7.0）：iOS「Stocks × Health」玻璃风。小组件支持全局两套外观 **石墨玻璃（默认）/ 液态玻璃（不透明度 60%–100%）**；液态玻璃参考 iOS 26 Clear 透明玻璃与 Cyt-56/liquid-glass-webgl（轻烟灰/浅白透明底让壁纸透出；小组件本体改用原生圆角背景 + 原生 drawable 描边/高光弧，边缘在宿主分辨率下保持锐利，不再经过低分辨率 Bitmap）；渐变环境光底板、统一圆头胶囊圆环图、14 天折线趋势、MINI 3×2 紧凑热力矩阵均由 Android Canvas 生成 Bitmap 后经 Glance `ImageProvider(Bitmap)` 显示（无第三方图表/图片库）；App 界面为极光背景 + 玻璃卡片，仅使用现有 XML Views + Canvas/drawable，不引入 Compose UI
+- 视觉（v0.7.1）：iOS「Stocks × Health」玻璃风。小组件支持全局两套外观 **石墨玻璃（默认）/ 液态玻璃（不透明度 60%–100%）**；液态玻璃参考 iOS 26 Clear 透明玻璃与 Cyt-56/liquid-glass-webgl（轻烟灰/浅白透明底让壁纸透出；小组件本体改用原生圆角背景 + 原生 drawable 描边/高光弧，边缘在宿主分辨率下保持锐利，不再经过低分辨率 Bitmap）；渐变环境光底板、统一圆头胶囊圆环图、14 天折线趋势、MINI 3×2 紧凑热力矩阵均由 Android Canvas 生成 Bitmap 后经 Glance `ImageProvider(Bitmap)` 显示（无第三方图表/图片库）；App 界面为极光背景 + 玻璃卡片，仅使用现有 XML Views + Canvas/drawable，不引入 Compose UI
 
 ## 构建
 需要 JDK 17+ 与 Android SDK（platform 35）。
 ```bash
 cd android-widget
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
-./gradlew assembleDebug      # 产物 app/build/outputs/apk/debug/...
+./gradlew assembleDebug      # 开发调试 APK：build/outputs/apk/debug/...
+./gradlew assembleRelease    # 模块内置 release APK：build/outputs/apk/release/...
 ```
 > 本仓库未提交 Gradle Wrapper 二进制；CI 使用 Gradle 8.7，本机可用 `gradle wrapper` 生成或直接用 8.7+ 的 `gradle assembleDebug`。
 >
@@ -38,14 +39,14 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 5. 已配置后再次从桌面添加 Widget 时，配置页会提供「使用已保存登录，直接完成」，无需重输密码。
 6. 首页「手动添加」说明默认折叠，点击展开。
 
-## 三个不同小组件与交互（v0.7.0 界面重做、双风格、月度热力图）
+## 三个不同小组件与交互（v0.7.1 界面重做、双风格、月度热力图）
 | 小组件 | 默认尺寸 | 内容（按实际尺寸自适应，任意拉宽/拉高都不留大片空白） |
 |---|---|---|
 | Agent2API 迷你 | 2×2（可拉成 3×2） | 2×2：品牌 + 刷新、大号 Token 数、预估费用、区间胶囊（点击循环切换）、请求次数（**不显示热力图**）；**3×2 加高版**：品牌 + 刷新 / Token + 预估费用 / 「请求 · 成功率 · 活跃/连续」统计摘要条 / 3×2 紧凑热力矩阵（无星期标签）/ 底部 5 段直达区间控件 |
 | Agent2API 横向 | 4×2（可拉宽到 6×2、拉高到 4×4+） | 矮横条：Token / 费用 + Top 2 模型条；较高时：玻璃面板 Top 模型（最多 5 条，行距自适应拉开 + 底部「共 N 个模型 · 更新时间」摘要）+ 活跃/连续/成功率摘要；高度 ≥232dp 追加近 14 天折线趋势 + 5 段直达区间控件 |
 | Agent2API 看板 | 4×4（可拉宽到 6×3、拉高到 4×6） | 大号 Token / 费用 / 成功率 + 5 段直达区间 + 玻璃分布面板（圆环占比 + 模型列表，4×4 可见 Top 2–3）；≥268dp 追加 4 项统计条；≥292dp 追加近 14 天折线趋势；顶栏高度按刷新按钮动态留白、底栏完整可见 |
 
-### v0.7.0 新增
+### v0.7.1 新增
 - **App 界面统一玻璃化**：首页（控制中心）与配置页整体重做，极光渐变背景 + 玻璃卡片 + 胶囊控件；修复状态栏遮挡（边缘到边缘 + WindowInsets 顶部/底部留白）；手动添加说明折叠；首页外观卡内嵌两张实时小组件预览。
 - **两套全局外观**：
   - **石墨玻璃**（默认）：沿用 v0.6 视觉，老用户升级外观不变；
@@ -81,7 +82,7 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
 ## 用量分布口径
 - 数据来自 `GET /api/stats/summary` 的 `models[]`（按 tokens 降序）与 `overview.tokens`。
-- 环形分布最多 5 段：占比 `< 4%` 的模型并入「其他」，头部模型最多 4 个 +「其他」；若「其他」不足 4% 则并入第一名，避免微小扇区；仅剩一个扇区时画完整圆环；占比按 `tokens / totalTokens`。
+- 环形分布最多 5 段：占比 `< 4%` 的模型并入「其他」，头部模型最多 4 个 +「其他」；剩余部分始终归入「其他」，不并入第一名；仅剩一个扇区时画完整圆环；占比按 `tokens / totalTokens`。
 - 配色：`w_chart_1..5` + `w_chart_other`（浅/深色各一套），与面板图表色系一致；热力图使用单色系 5 档 `w_heat_0..5`（0 = 无用量，浅/深色各一套）。
 - 环图在 `provideGlance` 的 composition 中用 Canvas 生成 200px Bitmap（统一圆头胶囊分段 + 固定角间距 + 低对比度底轨），经 `ImageProvider(bitmap)` 渲染，无第三方图表库。
 

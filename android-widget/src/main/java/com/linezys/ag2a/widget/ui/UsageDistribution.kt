@@ -31,7 +31,7 @@ object UsageSlices {
     /**
      * 从 summary.models（已按 tokens 降序）生成用量分布（v0.7 口径）：
      * - 占比 < 4% 的模型并入「其他」，不再单独成段；
-     * - 头部模型最多 4 个 +「其他」；若「其他」不足 4% 则并入第一名，避免微小扇区；
+     * - 头部模型最多 4 个 +「其他」；剩余部分始终归入「其他」，不再并入第一名放大头部占比；
      * - 仅剩一个模型/全部合并时返回单个 100% 扇区。
      */
     fun build(state: WidgetState, maxSlices: Int = 5): List<UsageSlice> {
@@ -57,33 +57,20 @@ object UsageSlices {
         }
 
         val remainderAll = (total - major.sumOf { it.tokens }).coerceAtLeast(0L)
-        val keepCount: Int
-        val keepAll: Boolean
-        if (major.size < limit) {
-            keepCount = major.size
-            keepAll = true
-        } else if (remainderAll.toDouble() / total < 0.01) {
-            keepCount = limit
-            keepAll = true
-        } else {
-            keepCount = limit - 1
-            keepAll = false
+        val keepCount = when {
+            major.size < limit -> major.size
+            remainderAll == 0L -> limit
+            else -> limit - 1
         }
-
         val out = major.take(keepCount.coerceAtLeast(1)).toMutableList()
         var rest = (total - out.sumOf { it.tokens }).coerceAtLeast(0L)
-        if (!keepAll && limit > 1 && out.size > limit - 1) {
+        // maxSlices 很小时容量可能已满：把最后一项并回「其他」，保证不超过上限
+        if (rest > 0L && out.size >= limit) {
             out.removeAt(out.lastIndex)
             rest = (total - out.sumOf { it.tokens }).coerceAtLeast(0L)
         }
-        // 其余（小模型 + 未归因差额）不足 4% 时并入第一名，保持单色阶完整、无微小扇区
-        if (rest > 0L && rest.toDouble() / total < MIN_SLICE_FRACTION) {
-            val first = out[0]
-            val mergedTokens = first.tokens + rest
-            out[0] = first.copy(tokens = mergedTokens, fraction = mergedTokens.toDouble() / total)
-            rest = 0L
-        }
-        if (rest > 0L && out.size < limit) {
+        // 剩余部分（小模型 + 未归因差额）始终归入「其他」，不放大头部模型占比
+        if (rest > 0L) {
             out.add(
                 UsageSlice(
                     label = "其他",

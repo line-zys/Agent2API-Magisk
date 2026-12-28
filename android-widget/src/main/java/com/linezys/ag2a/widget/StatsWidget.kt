@@ -23,7 +23,7 @@ enum class WidgetStyle { MINI, WIDE, FULL }
 
 /**
  * 三个独立桌面小组件共用同一套按区间缓存的存储，但每个桌面组件拥有自己的统计区间：
- * - MINI 2x2 / 3x2：iOS 小组件式大字号 Token / 费用速览；3x2 加高版显示统计摘要、3×2 紧凑热力矩阵与 6 段区间控件
+ * - MINI 2x2 / 3x2：iOS 小组件式大字号 Token / 费用速览；3x2 加高版显示统计摘要、3×2 紧凑热力矩阵与 5 段区间控件
  * - WIDE 4x2：主指标 + 模型分布；拉高/拉宽后自动补近 14 天折线趋势、分段区间控件
  * - FULL 4x4：完整看板，含环图分布、统计条、近 14 天折线趋势（6x3 下刷新按钮与底栏完整可见）
  * - v0.7 起支持全局两套外观：石墨玻璃（默认）/ 液态玻璃（不透明度可调），由 appearance Flow 即时驱动重组
@@ -43,31 +43,40 @@ abstract class BaseStatsWidget(
             GlanceAppWidgetManager(context).getAppWidgetId(id)
         }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
 
-        WidgetStateStore.migrateLegacyIfNeeded(context)
+        runCatching { WidgetStateStore.migrateLegacyIfNeeded(context) }
         if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
             // 首次添加/升级后先把该组件固定到自己的区间，之后改“新组件默认区间”不影响它。
-            WidgetStateStore.ensureWidgetRange(context, appWidgetId)
+            runCatching { WidgetStateStore.ensureWidgetRange(context, appWidgetId) }
         }
         val initialState = WidgetStateStore.readWidgetState(context, appWidgetId)
         val stateFlow = WidgetStateStore.observeWidgetState(context, appWidgetId)
         val initialAppearance = WidgetStateStore.readAppearance(context)
         val appearanceFlow = WidgetStateStore.observeAppearance(context)
+        val initialMonthDays = WidgetStateStore.readMonthDays(context)
+        val monthDaysFlow = WidgetStateStore.observeMonthDays(context)
 
         provideContent {
             val state by stateFlow.collectAsState(initial = initialState)
             val appearance by appearanceFlow.collectAsState(initial = initialAppearance)
-            val slices: List<UsageSlice> = UsageSlices.build(state, 5)
+            val monthDays by monthDaysFlow.collectAsState(initial = initialMonthDays)
+            // 热力图优先用全局当前月数据；旧版本还没有全局键时回退到 state 缓存
+            val effectiveState = if (monthDays.isNotEmpty()) {
+                state.copy(monthDays = monthDays)
+            } else {
+                state
+            }
+            val slices: List<UsageSlice> = UsageSlices.build(effectiveState, 5)
             val donut: Bitmap? = if (
                 style == WidgetStyle.FULL &&
-                state.configured &&
-                !state.needLogin
+                effectiveState.configured &&
+                !effectiveState.needLogin
             ) {
                 DonutRenderer.render(context, slices)
             } else {
                 null
             }
             WidgetContent(
-                state = state,
+                state = effectiveState,
                 style = style,
                 slices = slices,
                 donut = donut,

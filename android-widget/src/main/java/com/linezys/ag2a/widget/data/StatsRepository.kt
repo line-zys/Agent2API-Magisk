@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.time.YearMonth
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** 面板会话失效（401 panel_login_required）→ 需重新登录 / 强制续期。 */
@@ -210,7 +211,8 @@ object StatsRepository {
         // 当前自然月每日用量（热力图数据源）：
         // 上游 heatmap 固定返回含今天在内的 365 天（与 range 无关、缺失日期补零），
         // 只截取当前自然月缓存；若响应没有 heatmap 则退回 dailyTrend 中属于本月的天。
-        val currentMonth = YearMonth.now().toString() // yyyy-MM
+        val ymNow = YearMonth.now()
+        val currentMonth = String.format(Locale.US, "%04d-%02d", ymNow.year, ymNow.monthValue) // yyyy-MM
         val monthTokens = LinkedHashMap<String, Long>()
         fun collectMonth(arr: org.json.JSONArray?) {
             if (arr == null) return
@@ -225,7 +227,9 @@ object StatsRepository {
         val heatArr = o.optJSONArray("heatmap")
         if (heatArr != null && heatArr.length() > 0) {
             collectMonth(heatArr)
-        } else {
+        }
+        // heatmap 缺失或没有当月条目（例如时区/字段异常）时退回 dailyTrend
+        if (monthTokens.isEmpty()) {
             collectMonth(o.optJSONArray("dailyTrend"))
         }
         val monthDays = monthTokens.entries.sortedBy { it.key }.map { MonthDay(it.key, it.value) }

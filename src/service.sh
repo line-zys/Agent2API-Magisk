@@ -30,23 +30,45 @@ WORK=$(ag2a_data_dir)
 mkdir -p "$WORK" "$WORK/debug" 2>/dev/null
 
 # ---------- 伴生小组件 App 开机补装 ----------
-# customize.sh 刷入时安装失败（管理器环境没有 pm / 安装被占用等）会留下
-# .widget_install_pending；这里等系统启动完成后再试一次，成功后清掉标记。
-retry_widget_install() {
-    _i=0
-    while [ "$_i" -lt 90 ]; do
+# customize.sh 刷入时安装失败（管理器环境没有 pm / 安装被占用 / 超时等）会留下
+# .widget_install_pending；这里用独立会话 + 锁文件在开机完成后补装一次。
+# __widget_retry 是内部子命令：由 setsid 拉起，避免随 service.sh 退出被回收。
+if [ "$1" = "__widget_retry" ]; then
+    _wlock="$WORK/.widget_install.lock"
+    if [ -d "$_wlock" ]; then
+        _wlpid=$(cat "$_wlock/pid" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$_wlpid" ] && kill -0 "$_wlpid" 2>/dev/null; then exit 0; fi
+        rm -rf "$_wlock" 2>/dev/null
+    fi
+    mkdir "$_wlock" 2>/dev/null || exit 0
+    echo $$ > "$_wlock/pid" 2>/dev/null
+    trap 'rm -rf "$_wlock" 2>/dev/null' EXIT INT TERM HUP
+    _wi=0
+    while [ "$_wi" -lt 90 ]; do
         [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
         sleep 2 2>/dev/null || sleep 1
-        _i=$((_i + 1))
+        _wi=$((_wi + 1))
     done
-    _wr=$(ag2a_widget_install 2>/dev/null)
-    case "$_wr" in
-        installed | up_to_date) rm -f "$WORK/.widget_install_pending" 2>/dev/null ;;
+    if [ -f "$WORK/.widget_install_pending" ] && [ ! -f "$WORK/.widget_install_blocked" ]; then
+        _wr=$(ag2a_widget_install 2>/dev/null)
+        case "$_wr" in
+            installed | up_to_date)
+                rm -f "$WORK/.widget_install_pending" 2>/dev/null ;;
+            signature_mismatch:*)
+                rm -f "$WORK/.widget_install_pending" 2>/dev/null
+                : > "$WORK/.widget_install_blocked" 2>/dev/null ;;
+        esac
+        echo "$(date '+%m-%d %H:%M') [widget] $_wr" >> "$WORK/run.log" 2>/dev/null
+    fi
+    exit 0
+fi
+
+if [ -f "$WORK/.widget_install_pending" ] && [ ! -f "$WORK/.widget_install_blocked" ]; then
+    case "$1" in
+        "" | start)
+            setsid sh "$MODDIR/service.sh" __widget_retry >/dev/null 2>&1 < /dev/null &
+            ;;
     esac
-    echo "$(date '+%m-%d %H:%M') [widget] $_wr" >> "$WORK/run.log" 2>/dev/null
-}
-if [ -f "$WORK/.widget_install_pending" ]; then
-    ( retry_widget_install ) >/dev/null 2>&1 < /dev/null &
 fi
 
 # ---------- 运行体自愈 ----------

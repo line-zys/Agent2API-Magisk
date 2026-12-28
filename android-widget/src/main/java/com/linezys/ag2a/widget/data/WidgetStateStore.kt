@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** 非敏感配置 + 按统计区间分别缓存的小组件数据（DataStore）。敏感凭据见 SecureStore。 */
@@ -36,6 +37,9 @@ object WidgetStateStore {
     /** appWidgetId -> range 的 JSON 映射（每个桌面组件独立统计区间）。 */
     private val KEY_WIDGET_RANGES = stringPreferencesKey("widget_ranges_json")
     private val KEY_MIGRATED_V6 = booleanPreferencesKey("migrated_v6")
+    private val KEY_MIGRATED_V7 = booleanPreferencesKey("migrated_v7")
+    /** 当前自然月每日 Token 用量（全局唯一一份，独立于各组件统计区间）。 */
+    private val KEY_MONTH_DAYS = stringPreferencesKey("month_days_json")
     /** v0.7 全局外观：石墨玻璃 / 液态玻璃 + 液态玻璃不透明度（60–100）。 */
     private val KEY_WIDGET_LOOK = stringPreferencesKey("widget_look")
     private val KEY_LIQUID_OPACITY = intPreferencesKey("liquid_opacity")
@@ -63,8 +67,15 @@ object WidgetStateStore {
         return RANGES[(idx + 1).mod(RANGES.size)]
     }
 
-    private fun normalizeRange(range: String): String =
-        if (range in RANGES) range else DEFAULT_RANGE
+    /** v0.7 移除 30 天区间：历史保存的 "30" 迁移到最接近的「本月」。 */
+    private fun normalizeRange(range: String): String = when (range) {
+        "30" -> "month"
+        in RANGES -> range
+        else -> DEFAULT_RANGE
+    }
+
+    private fun isKnownRangeOrLegacy(range: String): Boolean =
+        range in RANGES || range == "30"
 
     private fun stateKey(range: String) = stringPreferencesKey(STATE_PREFIX + range)
 
@@ -78,7 +89,7 @@ object WidgetStateStore {
                 val k = keys.next()
                 val id = k.toIntOrNull() ?: continue
                 val range = o.optString(k)
-                if (range in RANGES) out[id] = range
+                if (isKnownRangeOrLegacy(range)) out[id] = normalizeRange(range)
             }
             out
         } catch (_: Exception) {
@@ -98,10 +109,12 @@ object WidgetStateStore {
     }
 
     private fun defaultRange(prefs: androidx.datastore.preferences.core.Preferences): String {
-        prefs[KEY_RANGE]?.takeIf { it in RANGES }?.let { return it }
+        prefs[KEY_RANGE]?.takeIf { isKnownRangeOrLegacy(it) }?.let { return normalizeRange(it) }
         if (prefs[KEY_MIGRATED_V6] != true) {
             val legacy = legacyState(prefs)
-            if (legacy != null && legacy.rangeKey in RANGES) return legacy.rangeKey
+            if (legacy != null && isKnownRangeOrLegacy(legacy.rangeKey)) {
+                return normalizeRange(legacy.rangeKey)
+            }
         }
         return DEFAULT_RANGE
     }
@@ -125,8 +138,9 @@ object WidgetStateStore {
         prefs[stateKey(range)]?.let { return WidgetState.fromJson(it) }
         if (prefs[KEY_MIGRATED_V6] != true) {
             val legacy = legacyState(prefs) ?: return null
-            val legacyRange = prefs[KEY_RANGE]?.takeIf { it in RANGES } ?: legacy.rangeKey
-            if (legacyRange == range) return legacy
+            val legacyRange = prefs[KEY_RANGE]?.takeIf { isKnownRangeOrLegacy(it) }
+                ?: legacy.rangeKey.takeIf { isKnownRangeOrLegacy(it) }
+            if (legacyRange != null && normalizeRange(legacyRange) == range) return legacy
         }
         return null
     }
@@ -181,8 +195,51 @@ object WidgetStateStore {
             .distinctUntilChanged()
 
     suspend fun readAppearance(context: Context): WidgetAppearance {
-        val prefs = context.widgetDataStore.data.first()
-        return resolveAppearance(prefs)
+        val prefs = runCatching { context.widgetDataStore.data.first() }.getOrNull()
+        return if (prefs != null) resolveAppearance(prefs) else WidgetAppearance()
+    }
+
+    private fun encodeMonthDays(days: List<MonthDay>): String {
+        val arr = JSONArray()
+        days.forEach { d -> arr.put(JSONObject().put("date", d.date).put("tokens", d.tokens)) }
+        return arr.toString()
+    }
+
+    private fun decodeMonthDays(raw: String?): List<MonthDay> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<MonthDay>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val date = o.optString("date")
+                if (date.isNotBlank()) out.add(MonthDay(date, o.optLong("tokens", 0L)))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 观察全局当前月每日用量（独立于组件统计区间，避免不同区间组件显示不同热力图）。 */
+    fun observeMonthDays(context: Context): Flow<List<MonthDay>> =
+        context.widgetDataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { prefs -> decodeMonthDays(prefs[KEY_MONTH_DAYS]) }
+            .distinctUntilChanged()
+
+    suspend fun readMonthDays(context: Context): List<MonthDay> {
+        val prefs = runCatching { context.widgetDataStore.data.first() }.getOrNull() ?: return emptyList()
+        return decodeMonthDays(prefs[KEY_MONTH_DAYS])
+    }
+
+    /** 仅写入非空数据；内容未变化时不写，避免触发无意义的重组。 */
+    suspend fun writeMonthDays(context: Context, days: List<MonthDay>) {
+        if (days.isEmpty()) return
+        val encoded = encodeMonthDays(days)
+        context.widgetDataStore.edit { prefs ->
+            if (prefs[KEY_MONTH_DAYS] != encoded) prefs[KEY_MONTH_DAYS] = encoded
+        }
     }
 
     suspend fun setLook(context: Context, look: WidgetLook) {
@@ -201,13 +258,14 @@ object WidgetStateStore {
     suspend fun setAppearance(context: Context, look: WidgetLook, liquidOpacity: Int) {
         val clamped = WidgetAppearance.clampOpacity(liquidOpacity)
         context.widgetDataStore.edit { prefs ->
-            prefs[KEY_WIDGET_LOOK] = look.key
-            prefs[KEY_LIQUID_OPACITY] = clamped
+            if (prefs[KEY_WIDGET_LOOK] != look.key) prefs[KEY_WIDGET_LOOK] = look.key
+            if (prefs[KEY_LIQUID_OPACITY] != clamped) prefs[KEY_LIQUID_OPACITY] = clamped
         }
     }
 
     suspend fun readWidgetState(context: Context, appWidgetId: Int): WidgetState {
-        val prefs = context.widgetDataStore.data.first()
+        val prefs = runCatching { context.widgetDataStore.data.first() }.getOrNull()
+            ?: return WidgetState(rangeKey = DEFAULT_RANGE, rangeLabel = rangeLabel(DEFAULT_RANGE))
         return resolveState(prefs, widgetRange(prefs, appWidgetId))
     }
 
@@ -405,25 +463,40 @@ object WidgetStateStore {
      */
     suspend fun migrateLegacyIfNeeded(context: Context) {
         val prefs = context.widgetDataStore.data.first()
-        if (prefs[KEY_MIGRATED_V6] == true) return
+        if (prefs[KEY_MIGRATED_V6] == true && prefs[KEY_MIGRATED_V7] == true) return
         val ids = boundWidgetIds(context)
         context.widgetDataStore.edit { p ->
-            if (p[KEY_MIGRATED_V6] == true) return@edit
-            val legacy = p[KEY_STATE]?.let { WidgetState.fromJson(it) }
-            val def = p[KEY_RANGE]?.takeIf { it in RANGES }
-                ?: legacy?.rangeKey?.takeIf { it in RANGES }
-                ?: DEFAULT_RANGE
-            p[KEY_RANGE] = def
-            if (legacy != null && p[stateKey(def)] == null) {
-                p[stateKey(def)] = legacy.copy(
-                    rangeKey = def,
-                    rangeLabel = rangeLabel(def),
-                ).toJson()
+            if (p[KEY_MIGRATED_V6] != true) {
+                val legacy = p[KEY_STATE]?.let { WidgetState.fromJson(it) }
+                val legacyRange = p[KEY_RANGE]?.takeIf { isKnownRangeOrLegacy(it) }
+                    ?: legacy?.rangeKey?.takeIf { isKnownRangeOrLegacy(it) }
+                val def = legacyRange?.let { normalizeRange(it) } ?: DEFAULT_RANGE
+                p[KEY_RANGE] = def
+                if (legacy != null && p[stateKey(def)] == null) {
+                    p[stateKey(def)] = legacy.copy(
+                        rangeKey = def,
+                        rangeLabel = rangeLabel(def),
+                    ).toJson()
+                }
+                val map = parseWidgetRangeMap(p[KEY_WIDGET_RANGES]).toMutableMap()
+                ids.forEach { id -> if (id !in map) map[id] = def }
+                p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(map)
+                p[KEY_MIGRATED_V6] = true
             }
-            val map = parseWidgetRangeMap(p[KEY_WIDGET_RANGES]).toMutableMap()
-            ids.forEach { id -> if (id !in map) map[id] = def }
-            p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(map)
-            p[KEY_MIGRATED_V6] = true
+            if (p[KEY_MIGRATED_V7] != true) {
+                // 移除 30 天区间：默认区间/组件映射里的 "30" 已由 normalizeRange 映射为 month；
+                // 同时迁移旧缓存 state_30 到 state_month 并删除旧键。
+                if (p[KEY_RANGE] == "30") p[KEY_RANGE] = "month"
+                p[KEY_WIDGET_RANGES]?.let { raw ->
+                    p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(parseWidgetRangeMap(raw))
+                }
+                val old30 = p[stateKey("30")]
+                if (old30 != null) {
+                    if (p[stateKey("month")] == null) p[stateKey("month")] = old30
+                    p.remove(stateKey("30"))
+                }
+                p[KEY_MIGRATED_V7] = true
+            }
         }
     }
 
@@ -435,7 +508,9 @@ object WidgetStateStore {
             it.remove(KEY_USER)
             it.remove(KEY_CONFIGURED)
             it.remove(KEY_STATE)
+            it.remove(KEY_MONTH_DAYS)
             RANGES.forEach { range -> it.remove(stateKey(range)) }
+            it.remove(stateKey("30"))
         }
     }
 }

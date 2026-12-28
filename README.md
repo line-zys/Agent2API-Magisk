@@ -21,7 +21,7 @@
 3. **首次安装要重启手机**：刷 zip 只解到 `modules_update/`，模块目录要重启才整体替换，安装器会提示「首次安装，重启设备后自动运行」。
    只有升级安装（模块已在）才不用重启：`customize.sh` 会把 `bin/`+`ui/` 同步到 `/data/adb/ag2a/rt/`，再用新脚本停旧起新；
 4. 重启后打开 `http://127.0.0.1:<第 2 步选的端口>/`（默认 3065）自己建管理员（密码 ≥8 位，不预设默认账号）。
-5. **伴生小组件 App 随模块自动安装**：模块 zip 内含 `app/Agent2API-Widget.apk`，刷入时 `customize.sh` 会执行 `pm install -r`（已是最新 versionCode 则跳过）；若刷入环境没有 `pm` 或安装失败，会写 `.widget_install_pending`，开机后由 `service.sh` 等系统启动完成自动补装。APK 使用仓库内固定调试签名（`android-widget/keystore/ag2a-widget.jks`），模块升级可覆盖安装并保留 App 配置与桌面小组件绑定。卸载模块默认**不卸载**小组件 App（保留用户配置与组件）。
+5. **伴生小组件 App 随模块自动安装**：模块 zip 内含 `app/Agent2API-Widget.apk`，刷入时 `customize.sh` 会执行 `pm install -r`（已是最新 versionCode 则跳过）；若刷入环境没有 `pm` 或安装失败，会写 `.widget_install_pending`，开机后由 `service.sh` 等系统启动完成自动补装。模块内打包 release（不可调试）APK，使用仓库内固定签名（`android-widget/keystore/ag2a-widget.jks`），模块升级可覆盖安装并保留 App 配置与桌面小组件绑定；若本机已安装的旧版 App 使用不同签名，会提示先卸载旧版，不再反复重试。卸载模块默认**不卸载**小组件 App（保留用户配置与组件）。
 
 ## 管理器里的三个按钮
 
@@ -159,7 +159,8 @@ su -c "sh $M/updater.sh now"                   # 立刻查一次
 版本号是日期制 `YY.MM.DD_序号`，`versionCode = YYMMDD*100 + 序号`：
 
 ```bash
-python build_module.py 26.10.26_1     # → publish/Agent2API-Magisk-v26.10.26_1.zip
+cd android-widget && gradle assembleRelease && cd ..
+python build_module.py 26.10.26_1     # → publish/Agent2API-Magisk-v26.10.26_1.zip（含伴生 App）
 scripts/ci/rootfs.sh 3.3.0-beta.4     # 本地抽运行体（需要 docker + gh 登录）
 ```
 

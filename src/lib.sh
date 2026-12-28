@@ -91,13 +91,17 @@ ag2a_widget_installed_ver() {
     [ -x "$_wp" ] || { echo 0; return; }
     _wpath=$("$_wp" path "$AG2A_WIDGET_PKG" 2>/dev/null | head -n1)
     [ -n "$_wpath" ] || { echo 0; return; }
-    _wiv=$(dumpsys package "$AG2A_WIDGET_PKG" 2>/dev/null | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n1)
+    _wds=$(command -v dumpsys 2>/dev/null)
+    [ -n "$_wds" ] || _wds=/system/bin/dumpsys
+    [ -x "$_wds" ] || { echo 0; return; }
+    _wiv=$("$_wds" package "$AG2A_WIDGET_PKG" 2>/dev/null | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n1)
     case "$_wiv" in '' | *[!0-9]*) _wiv=0 ;; esac
     echo "$_wiv"
 }
 
-# 安装/升级伴生 App；输出 installed / up_to_date / no_apk / no_pm / failed: <原因>
-# 已安装 versionCode >= 模块内置版本时跳过，避免每次开机/刷入重复覆盖。
+# 安装/升级伴生 App；输出 installed / up_to_date / no_apk / no_pm / timeout /
+# signature_mismatch: <原因> / failed: <原因>。
+# 已安装 versionCode >= 模块内置版本时跳过；安装带 90s 超时，防止安装器弹窗卡死刷入流程。
 ag2a_widget_install() {
     _wapk=$(ag2a_widget_apk)
     [ -n "$_wapk" ] || { echo "no_apk"; return 1; }
@@ -110,11 +114,37 @@ ag2a_widget_install() {
         echo "up_to_date"
         return 0
     fi
-    _wout=$("$_wpm" install -r "$_wapk" 2>&1)
-    case "$_wout" in
-        *Success* | *success*) echo "installed"; return 0 ;;
+    _wto=$(command -v timeout 2>/dev/null)
+    _run_install() {
+        if [ -n "$_wto" ]; then
+            _wout=$("$_wto" 90 "$_wpm" install -r "$@" "$_wapk" 2>&1)
+            _wrc=$?
+        else
+            _wout=$("$_wpm" install -r "$@" "$_wapk" 2>&1)
+            _wrc=$?
+        fi
+    }
+    _run_install --user 0
+    case "$_wrc:$_wout" in
+        0:*Success* | 0:*success*) echo "installed"; return 0 ;;
     esac
-    echo "failed: $(printf '%s' "$_wout" | tr '\n' ' ' | head -c 160)"
+    # 个别老 ROM 的 pm 不认 --user，回退到默认用户再试一次
+    case "$_wout" in
+        *Unknown*option* | *unknown*option* | *"not recognized"* | *Invalid*user*)
+            _run_install
+            case "$_wrc:$_wout" in
+                0:*Success* | 0:*success*) echo "installed"; return 0 ;;
+            esac ;;
+    esac
+    _wmsg=$(printf '%s' "$_wout" | tr '\n' ' ' | head -c 200)
+    case "$_wout" in
+        *INSTALL_FAILED_UPDATE_INCOMPATIBLE* | *INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES* | *signatures*do*not*match* | *签名*不一致*)
+            echo "signature_mismatch: $_wmsg"; return 2 ;;
+    esac
+    if [ "$_wrc" = "124" ]; then
+        echo "timeout: $_wmsg"; return 1
+    fi
+    echo "failed: $_wmsg"
     return 1
 }
 
