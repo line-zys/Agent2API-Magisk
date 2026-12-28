@@ -37,6 +37,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.linezys.ag2a.widget.ConfigActivity
+import com.linezys.ag2a.widget.R
 import com.linezys.ag2a.widget.CycleRangeCallback
 import com.linezys.ag2a.widget.RefreshCallback
 import com.linezys.ag2a.widget.SetRangeCallback
@@ -85,8 +86,7 @@ fun WidgetContent(
         WidgetStyle.MINI -> when {
             min(w, h) < 130f -> 10f
             min(w, h) < 150f -> 11f
-            min(w, h) < 170f -> 12f
-            else -> 14f
+            else -> 12f
         }
         WidgetStyle.WIDE -> if (h < 160f || w < 260f) 11f else 14f
         WidgetStyle.FULL -> if (w < 300f || h < 280f) 12f else 15f
@@ -141,7 +141,9 @@ fun WidgetContent(
                     val contentW = (w - 2f * pad).coerceAtLeast(80f)
                     val contentH = (h - 2f * pad).coerceAtLeast(50f)
                     when (layout) {
-                        WidgetStyle.MINI -> MiniBody(state, contentW, contentH)
+                        WidgetStyle.MINI ->
+                            if (contentH >= 148f) MiniTallBody(state, contentW, contentH)
+                            else MiniBody(state, contentW, contentH)
                         WidgetStyle.WIDE -> WideBody(state, contentW, contentH, slices)
                         WidgetStyle.FULL -> FullBody(state, contentW, contentH, slices, donut)
                     }
@@ -288,9 +290,12 @@ private fun RangeSegments(
                     .cornerRadius((innerH / 2f).dp)
                 if (selected) seg = seg.background(Theme.segmentActive)
                 seg = seg.clickable(
-                    actionRunCallback<SetRangeCallback>(
+                    onClick = actionRunCallback<SetRangeCallback>(
                         actionParametersOf(SetRangeCallback.KEY_RANGE to key)
-                    )
+                    ),
+                    // 不用系统默认整块 ripple：One UI 上快速切换时旧波纹会残留成“双高亮”，
+                    // 改为依赖乐观 selected 胶囊高亮即时反馈。
+                    rippleOverride = R.drawable.widget_no_ripple,
                 )
                 Box(modifier = seg, contentAlignment = Alignment.Center) {
                     Text(
@@ -530,6 +535,212 @@ private fun MiniBody(state: WidgetState, contentW: Float, contentH: Float) {
                 )
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MINI 3x2 加高版：品牌/刷新 + Token/费用 + 统计摘要 + 趋势 + 6 段区间控件
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun MiniTallBody(state: WidgetState, contentW: Float, contentH: Float) {
+    val tokenText = CostFormatter.compact(state.tokens)
+    val labelSp = if (contentW >= 150f) 10 else 9
+    val heroSp = fitHeroSize(
+        when {
+            contentW >= 170f -> 31
+            contentW >= 145f -> 28
+            else -> 25
+        },
+        tokenText,
+    )
+    val costSp = when {
+        contentW >= 160f -> 15
+        contentW >= 135f -> 14
+        else -> 13
+    }
+    val topH = 22f
+    val gap = 3f
+    val heroH = 52f
+    val statsH = 30f
+    val segH = 24f
+    val trendLabelH = 12f
+    val trendLabelGap = 1.5f
+    // 固定区域之外的剩余高度全给趋势线：高度紧时自动压缩，绝不挤掉底部 6 段区间控件。
+    val trendAvail = contentH - (topH + gap + heroH + gap + statsH + gap +
+        trendLabelH + trendLabelGap + segH)
+    val showTrend = state.trend.size > 1 && trendAvail >= 12f
+    val sparkH = if (showTrend) trendAvail.coerceAtMost(96f) else 0f
+
+    Column(modifier = GlanceModifier.fillMaxSize()) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(topH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BrandMark(11)
+            Spacer(GlanceModifier.defaultWeight())
+            RefreshButton(state, 22, 13)
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(heroH.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = GlanceModifier.defaultWeight()) {
+                Text(
+                    "Token 用量",
+                    style = TextStyle(
+                        color = Theme.textSecondary,
+                        fontSize = labelSp.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.height(1.dp))
+                Text(
+                    tokenText,
+                    style = TextStyle(
+                        color = Theme.text,
+                        fontSize = heroSp.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                )
+            }
+            Spacer(GlanceModifier.width(6.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    "预估",
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 9.sp),
+                    maxLines = 1,
+                )
+                Text(
+                    CostFormatter.cost(state.costUsd, state.currency, state.exchangeRate),
+                    style = TextStyle(
+                        color = Theme.accent,
+                        fontSize = costSp.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+
+        if (state.error != null) {
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(statsH.dp)
+                    .background(Theme.glass)
+                    .cornerRadius(12.dp)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                ErrorLine(state.error, maxChars = maxCharsFor(contentW - 16f, 9), fontSp = 9)
+            }
+        } else {
+            MiniStatsStrip(state, contentW, statsH)
+        }
+        Spacer(GlanceModifier.height(gap.dp))
+
+        if (showTrend) {
+            Row(
+                modifier = GlanceModifier.fillMaxWidth().height(trendLabelH.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Token 趋势",
+                    style = TextStyle(
+                        color = Theme.textSecondary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    "近 14 天",
+                    style = TextStyle(color = Theme.textTertiary, fontSize = 9.sp),
+                    maxLines = 1,
+                )
+            }
+            Spacer(GlanceModifier.height(trendLabelGap.dp))
+            SparklineView(state.trend, contentW, sparkH)
+        }
+        Spacer(GlanceModifier.defaultWeight())
+        RangeSegments(
+            state = state,
+            heightDp = segH.dp,
+            fontSp = if (contentW >= 150f) 10 else 9,
+        )
+    }
+}
+
+@Composable
+private fun MiniStatsStrip(state: WidgetState, widthDp: Float, heightDp: Float) {
+    val valueSp = if (widthDp >= 165f) 12 else 11
+    val labelSp = if (widthDp >= 165f) 9 else 8
+    val active = if (state.activeDays > 0) state.activeDays.toString() else "—"
+    val streak = if (state.streak > 0) state.streak.toString() else "—"
+    val activeStreak = if (active == "—" && streak == "—") "—" else "$active/$streak"
+    GlassCard(
+        modifier = GlanceModifier.width(widthDp.dp).height(heightDp.dp),
+        cornerDp = 12,
+        padH = 4.dp,
+        padV = 2.dp,
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height((heightDp - 4f).dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MiniStatCell(
+                "请求",
+                CostFormatter.compact(state.requests),
+                valueSp,
+                labelSp,
+                GlanceModifier.defaultWeight(),
+            )
+            StatDivider(heightDp - 12f)
+            MiniStatCell(
+                "成功率",
+                CostFormatter.percent(state.successful, state.requests),
+                valueSp,
+                labelSp,
+                GlanceModifier.defaultWeight(),
+            )
+            StatDivider(heightDp - 12f)
+            MiniStatCell(
+                "活跃/连续",
+                activeStreak,
+                valueSp,
+                labelSp,
+                GlanceModifier.defaultWeight(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniStatCell(
+    label: String,
+    value: String,
+    valueSp: Int,
+    labelSp: Int,
+    modifier: GlanceModifier,
+) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            value,
+            style = TextStyle(color = Theme.text, fontSize = valueSp.sp, fontWeight = FontWeight.Bold),
+            maxLines = 1,
+        )
+        Text(
+            label,
+            style = TextStyle(color = Theme.textSecondary, fontSize = labelSp.sp),
+            maxLines = 1,
+        )
     }
 }
 
@@ -1028,25 +1239,27 @@ private fun FullBody(
     slices: List<UsageSlice>,
     donut: Bitmap?,
 ) {
-    val compact = contentH < 268f
-    val gap = when {
-        contentH >= 330f -> 6f
-        compact -> 4f
-        else -> 5f
+    val refreshSize = when {
+        contentH >= 340f -> 28
+        contentH >= 250f -> 26
+        else -> 24
     }
-    val topbarH = when {
-        contentH >= 330f -> 26f
-        compact -> 22f
-        else -> 24f
+    // 顶栏必须比刷新按钮高并留出上下余量：修复 6x3 等矮高度下刷新按钮被裁切的问题。
+    val topbarH = refreshSize + 4f
+    val gap = when {
+        contentH >= 340f -> 6f
+        contentH >= 260f -> 5f
+        else -> 4f
     }
     val segH = when {
-        contentH >= 330f -> 30f
-        compact -> 26f
-        else -> 28f
+        contentH >= 340f -> 30f
+        contentH >= 270f -> 28f
+        else -> 25f
     }
-    val footerH = if (compact) 12f else 14f
-    val statsH = if (compact) 42f else 46f
-    val trendH = if (contentH >= 340f) 36f else 32f
+    // 10sp 文本实际行高约 14dp，底栏保留 16dp 并参与高度预算，6x3 下也能完整显示更新时间/打开面板。
+    val footerH = if (contentH >= 330f) 17f else 16f
+    val statsH = if (contentH >= 330f) 46f else 44f
+    val trendH = if (contentH >= 400f) 40f else 32f
 
     val tokenText = CostFormatter.compact(state.tokens)
     val heroBase = when {
@@ -1067,7 +1280,8 @@ private fun FullBody(
     val costSp = if (costText.length >= 8) (costBase - 2).coerceAtLeast(14) else costBase
 
     fun panelHeight(stats: Boolean, trend: Boolean): Float {
-        val gaps = 4 + (if (stats) 1 else 0) + (if (trend) 1 else 0)
+        val extraBlocks = (if (stats) 1 else 0) + (if (trend) 1 else 0)
+        val gaps = 4 + extraBlocks
         val fixed = topbarH + heroH + segH + footerH +
             (if (stats) statsH else 0f) +
             (if (trend) trendH else 0f) +
@@ -1075,14 +1289,12 @@ private fun FullBody(
         return contentH - fixed
     }
 
-    var showStats = contentH >= 286f
+    var showStats = contentH >= 268f
     var showTrend = contentH >= 345f && state.trend.size > 1
-    if (showTrend && panelHeight(showStats, true) < 92f) showTrend = false
-    if (showStats && panelHeight(true, showTrend) < 92f) {
-        showStats = false
-        if (showTrend && panelHeight(false, true) < 92f) showTrend = false
-    }
-    val panelH = panelHeight(showStats, showTrend)
+    if (showTrend && panelHeight(showStats, true) < 88f) showTrend = false
+    if (showStats && panelHeight(true, showTrend) < 66f) showStats = false
+    if (showTrend && panelHeight(false, true) < 88f) showTrend = false
+    val panelH = panelHeight(showStats, showTrend).coerceAtLeast(64f)
 
     val panelPadH = if (contentW >= 300f) 14f else 10f
     val panelPadV = if (contentH >= 300f) 10f else 8f
@@ -1095,7 +1307,7 @@ private fun FullBody(
         ) {
             BrandMark(if (contentH >= 330f) 13 else 12)
             Spacer(GlanceModifier.defaultWeight())
-            RefreshButton(state, if (contentH >= 330f) 28 else 26, if (contentH >= 330f) 16 else 15)
+            RefreshButton(state, refreshSize, if (contentH >= 330f) 16 else 15)
         }
         Spacer(GlanceModifier.height(gap.dp))
 
@@ -1154,7 +1366,7 @@ private fun FullBody(
             slices = slices,
             donut = donut,
             widthDp = contentW,
-            heightDp = panelH.coerceAtLeast(64f),
+            heightDp = panelH,
             padH = panelPadH,
             padV = panelPadV,
             rowFont = rowFont,
@@ -1235,7 +1447,7 @@ private fun DistributionPanel(
     val innerW = (widthDp - 2f * padH).coerceAtLeast(80f)
     val innerH = (heightDp - 2f * padV).coerceAtLeast(44f)
     val gap = if (innerW >= 280f) 14f else 10f
-    val donutSize = minOf(innerH, innerW * 0.38f, 132f).coerceAtLeast(54f)
+    val donutSize = minOf(innerH, innerW * 0.38f, 132f).coerceAtLeast(44f)
     val listW = (innerW - donutSize - gap).coerceAtLeast(56f)
     // 高度紧张时把标题行让给模型列表，4x4 也能看到 Top 3
     val showTitle = innerH >= 90f

@@ -8,6 +8,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import java.util.concurrent.TimeUnit
 
 /**
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeUnit
  * - 周期 15min 保底：unique KEEP（幂等），本机回环不依赖外网，不加网络约束。
  * - 点击/手动即时刷新：OneTime expedited；配额耗尽自动 fallback 普通 OneTime；
  *   入队异常再兜底普通 OneTime —— 绝不静默失败。
+ * - priorityRange：本次交互所在组件的区间，Worker 会优先拉取它。
  */
 object RefreshScheduler {
     private const val PERIODIC = "ag2a_stats_periodic"
@@ -29,9 +31,13 @@ object RefreshScheduler {
     }
 
     /** 返回是否成功入队（供交互入口在失败时回退乐观 loading 状态）。 */
-    fun requestImmediate(context: Context): Boolean {
+    fun requestImmediate(context: Context, priorityRange: String? = null): Boolean {
         val wm = WorkManager.getInstance(context)
+        val input = priorityRange?.let {
+            workDataOf(StatsRefreshWorker.KEY_PRIORITY_RANGE to it)
+        }
         val expedited = OneTimeWorkRequestBuilder<StatsRefreshWorker>()
+            .apply { if (input != null) setInputData(input) }
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
         return try {
@@ -39,7 +45,9 @@ object RefreshScheduler {
             true
         } catch (_: Exception) {
             try {
-                val fallback = OneTimeWorkRequestBuilder<StatsRefreshWorker>().build()
+                val fallback = OneTimeWorkRequestBuilder<StatsRefreshWorker>()
+                    .apply { if (input != null) setInputData(input) }
+                    .build()
                 wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, fallback)
                 true
             } catch (_: Exception) {

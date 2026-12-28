@@ -11,16 +11,25 @@ import com.linezys.ag2a.widget.data.StatsRepository
 import com.linezys.ag2a.widget.data.WidgetState
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.IOException
+
+private sealed interface FetchOutcome {
+    data class Success(val state: WidgetState) : FetchOutcome
+    data class Failure(val error: Exception) : FetchOutcome
+    object NeedLogin : FetchOutcome
+}
 
 /**
  * 后台刷新（CoroutineWorker，网络绝不在主线程/onUpdate）。
- * 鉴权 → 拉取 summary → 写缓存 → updateAll。
- * 失败把错误/需登录写进缓存供 Widget 显示，不静默。
+ * 鉴权 → 按“桌面当前活跃的去重区间列表”逐个拉取 summary → 写入对应区间缓存 → updateAll。
  *
- * 与交互动效配合：
- * - 交互入口已乐观写过 loading 时，不再重复推一帧加载态，避免转圈闪动；
- * - 结果落盘前校验当前区间，旧区间的迟到结果直接丢弃，避免覆盖用户刚切换的新区间。
+ * v0.6 起每个区间独立缓存：
+ * - 输入参数 priorityRange（点击/切换所在组件的区间）排在最前，先拉先渲染；
+ * - 其它活跃区间随后静默刷新（已有缓存时不闪加载态），各自成功后立即独立落盘；
+ * - 结果天然写入自己的区间 key，不会覆盖其它区间的新数据；
+ * - 失败把错误/需登录写进对应区间缓存供 Widget 显示，不静默。
  */
 class StatsRefreshWorker(
     context: Context,
@@ -30,113 +39,154 @@ class StatsRefreshWorker(
     override suspend fun doWork(): Result {
         val context = applicationContext
         RefreshScheduler.ensurePeriodic(context)
+        WidgetStateStore.migrateLegacyIfNeeded(context)
 
-        val prev = WidgetStateStore.readState(context)
-        if (!prev.configured) {
-            publish(context, WidgetState(configured = false))
+        if (!WidgetStateStore.isConfigured(context)) {
+            updateAllWidgets(context)
             return Result.success()
         }
 
+        val priorityRange = inputData.getString(KEY_PRIORITY_RANGE)
+            ?.takeIf { it in WidgetStateStore.RANGES }
+        val activeRanges = WidgetStateStore.activeRanges(context)
+        val targets = LinkedHashSet<String>().apply {
+            if (priorityRange != null) add(priorityRange)
+            addAll(activeRanges)
+        }.toList()
+        if (targets.isEmpty()) return Result.success()
+
+        // 优先区间（用户刚点击的组件）立即显示加载态；未缓存的区间也先给加载态，
+        // 其它已有缓存的区间静默刷新，避免一个组件的点击让所有组件一起转圈。
+        var loadingChanged = false
+        for (range in targets) {
+            val cached = WidgetStateStore.readRangeStateOrNull(context, range)
+            val resolved = WidgetStateStore.readResolvedState(context, range)
+            val shouldShowLoading = range == priorityRange || cached == null
+            if (shouldShowLoading && (!resolved.loading || resolved.error != null || resolved.needLogin)) {
+                WidgetStateStore.writeRangeState(
+                    context,
+                    resolved.copy(
+                        loading = true,
+                        needLogin = false,
+                        error = null,
+                        rangeKey = range,
+                        rangeLabel = WidgetStateStore.rangeLabel(range),
+                    )
+                )
+                loadingChanged = true
+            }
+        }
+        if (loadingChanged) updateAllWidgets(context)
+
         val baseUrl = WidgetStateStore.baseUrl(context)
-        val range = WidgetStateStore.range(context)
-        val label = WidgetStateStore.rangeLabel(range)
-        val loadingState = prev.copy(
-            configured = true,
-            loading = true,
-            error = null,
-            needLogin = false,
-            rangeKey = range,
-            rangeLabel = label,
-        )
-        if (!prev.loading || prev.error != null || prev.rangeKey != range) {
-            publish(context, loadingState)
+        val initialAccess = try {
+            PanelAuthManager.obtainAccessToken(context, forceRefresh = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            writeErrorForAll(context, targets, errorMessage(e))
+            updateAllWidgets(context)
+            return if (e is IOException) Result.retry() else Result.success()
+        }
+        if (initialAccess == null) {
+            targets.forEach { publishNeedLogin(context, it) }
+            updateAllWidgets(context)
+            return Result.success()
         }
 
-        return try {
-            val initialAccess = PanelAuthManager.obtainAccessToken(context, forceRefresh = false)
-            if (initialAccess == null) {
-                publishIfCurrent(
-                    context, range,
-                    loadingState.copy(loading = false, needLogin = true, error = null)
-                )
-                return Result.success()
-            }
-            val gatewayKey = SecureStore.getGatewayKey(context)
-            val state = try {
-                StatsRepository.summary(baseUrl, initialAccess, gatewayKey, range)
+        var access = initialAccess
+        val gatewayKey = SecureStore.getGatewayKey(context)
+        var anyIoError = false
+        var needLogin = false
+
+        suspend fun fetchRange(range: String): FetchOutcome {
+            return try {
+                FetchOutcome.Success(StatsRepository.summary(baseUrl, access, gatewayKey, range))
             } catch (_: PanelLoginRequiredException) {
-                // access 可能刚好过期/被重置：强制续期后重试一次
-                val refreshedAccess = PanelAuthManager.obtainAccessToken(context, forceRefresh = true)
-                if (refreshedAccess == null) {
-                    publishIfCurrent(
-                        context, range,
-                        loadingState.copy(loading = false, needLogin = true, error = null)
-                    )
-                    return Result.success()
-                }
+                val refreshed = PanelAuthManager.obtainAccessToken(context, forceRefresh = true)
+                    ?: return FetchOutcome.NeedLogin
+                access = refreshed
                 try {
-                    StatsRepository.summary(baseUrl, refreshedAccess, gatewayKey, range)
+                    FetchOutcome.Success(StatsRepository.summary(baseUrl, access, gatewayKey, range))
                 } catch (_: PanelLoginRequiredException) {
-                    // 刚续期仍被拒：清会话并引导重登
                     PanelAuthManager.logout(context)
-                    publishIfCurrent(
-                        context, range,
-                        loadingState.copy(loading = false, needLogin = true, error = null)
-                    )
-                    return Result.success()
+                    FetchOutcome.NeedLogin
                 }
             }
-            publishIfCurrent(context, range, state)
-            Result.success()
-        } catch (e: CancellationException) {
-            // 新点击会 REPLACE 旧任务：取消不是错误，不能写成失败覆盖新的 loading 状态
-            throw e
-        } catch (_: PanelLoginRequiredException) {
-            publishIfCurrent(
-                context, range,
-                loadingState.copy(loading = false, needLogin = true, error = null)
-            )
-            Result.success()
-        } catch (e: Exception) {
-            val msg = when (e) {
-                is ApiHttpException -> e.message ?: "HTTP ${e.code}"
-                else -> "连接失败：${e.message ?: e.javaClass.simpleName}"
-            }
-            val published = publishIfCurrent(
-                context, range,
-                loadingState.copy(
-                    loading = false,
-                    error = msg.take(120),
-                    needLogin = prev.needLogin,
-                )
-            )
-            // 网络瞬时错误允许 WorkManager 退避重试；区间已被切走或其余错误按结束处理
-            if (e is IOException && published) Result.retry() else Result.success()
         }
+
+        for (range in targets) {
+            currentCoroutineContext().ensureActive()
+            if (needLogin) {
+                publishNeedLogin(context, range)
+                continue
+            }
+            val outcome = try {
+                fetchRange(range)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FetchOutcome.Failure(e)
+            }
+            when (outcome) {
+                is FetchOutcome.Success -> {
+                    WidgetStateStore.writeRangeState(context, outcome.state)
+                    updateAllWidgets(context)
+                }
+                FetchOutcome.NeedLogin -> {
+                    needLogin = true
+                    publishNeedLogin(context, range)
+                    updateAllWidgets(context)
+                }
+                is FetchOutcome.Failure -> {
+                    val error = outcome.error
+                    if (error is IOException) anyIoError = true
+                    writeError(context, range, errorMessage(error))
+                    updateAllWidgets(context)
+                }
+            }
+        }
+        return if (anyIoError) Result.retry() else Result.success()
     }
 
-    /**
-     * 只有当前选中区间仍是本次请求区间时才落盘并重绘，避免旧请求的迟到结果
-     * 覆盖用户刚切换的新区间（造成高亮与数据不一致 / 旧结果覆盖新 loading）。
-     */
-    private suspend fun publishIfCurrent(
-        context: Context,
-        range: String,
-        state: WidgetState,
-    ): Boolean {
-        if (WidgetStateStore.range(context) != range) return false
-        publish(
+    private suspend fun publishNeedLogin(context: Context, range: String) {
+        val current = WidgetStateStore.readResolvedState(context, range)
+        WidgetStateStore.writeRangeState(
             context,
-            state.copy(
+            current.copy(
+                loading = false,
+                needLogin = true,
+                error = null,
                 rangeKey = range,
                 rangeLabel = WidgetStateStore.rangeLabel(range),
             )
         )
-        return true
     }
 
-    private suspend fun publish(context: Context, state: WidgetState) {
-        WidgetStateStore.writeState(context, state)
-        updateAllWidgets(context)
+    private suspend fun writeError(context: Context, range: String, message: String) {
+        val current = WidgetStateStore.readResolvedState(context, range)
+        WidgetStateStore.writeRangeState(
+            context,
+            current.copy(
+                loading = false,
+                needLogin = false,
+                error = message.take(120),
+                rangeKey = range,
+                rangeLabel = WidgetStateStore.rangeLabel(range),
+            )
+        )
+    }
+
+    private suspend fun writeErrorForAll(context: Context, ranges: List<String>, message: String) {
+        ranges.forEach { range -> writeError(context, range, message) }
+    }
+
+    private fun errorMessage(e: Exception): String = when (e) {
+        is ApiHttpException -> e.message ?: "HTTP ${e.code}"
+        else -> "连接失败：${e.message ?: e.javaClass.simpleName}"
+    }
+
+    companion object {
+        const val KEY_PRIORITY_RANGE = "priority_range"
     }
 }

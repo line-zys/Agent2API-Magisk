@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Agent2API Widget</string>
-    <string name="widget_description">完整看板 4×4：iOS 玻璃风大字号 Token / 费用、6 段直达区间、环图模型占比、趋势与统计</string>
+    <string name="widget_description">完整看板 4×4（可拉宽至 6×3）：大字号 Token / 费用、6 段直达区间、环图模型占比、统计条与趋势，独立统计区间</string>
     <string name="widget_mini_label">Agent2API 迷你</string>
-    <string name="widget_mini_description">迷你 2×2：大字号 Token / 预估费用 / 区间切换，拉高自动补趋势线</string>
+    <string name="widget_mini_description">迷你 2×2 / 3×2：大字号 Token / 预估费用；3×2 显示请求/成功率/活跃摘要、14 天趋势与 6 段直达区间，可独立切换统计区间</string>
     <string name="widget_wide_label">Agent2API 横向</string>
-    <string name="widget_wide_description">横向 4×2：大字号 Token / 费用、Top 模型占比，拉高自动补趋势与区间分段</string>
+    <string name="widget_wide_description">横向 4×2：大字号 Token / 费用、Top 模型占比，拉高自动补趋势与 6 段直达区间，独立统计区间</string>
     <string name="widget_full_label">Agent2API 看板</string>
     <string name="widget_loading">加载中…</string>
 
@@ -16,6 +16,8 @@
     <string name="cfg_pass_hint">管理员密码</string>
     <string name="cfg_key_hint">网关 API Key（可选·高级）</string>
     <string name="cfg_range_label">统计区间</string>
+    <string name="cfg_range_label_widget">统计区间（仅作用于当前小组件）</string>
+    <string name="cfg_range_label_default">新组件默认统计区间（不影响已添加的小组件）</string>
     <string name="cfg_login">登录并保存</string>
     <string name="cfg_use_saved">使用已保存登录，直接完成</string>
     <string name="cfg_logging">正在登录…</string>
@@ -36,7 +38,7 @@
     <string name="home_auto_mini">添加迷你 2×2</string>
     <string name="home_auto_wide">添加横向 4×2</string>
     <string name="home_manual_title">手动添加（HyperOS / MIUI 等）</string>
-    <string name="home_manual">长按桌面空白处 → 添加小部件 / 原子组件 → 找到 Agent2API 的迷你（2×2）、横向（4×2）、看板（4×4）三个小组件 → 按需拖到 6×6 桌面；三款都支持任意拉宽 / 拉高，内容会按实际尺寸自动增减。若自动添加被系统拦截，请用此方式。</string>
+    <string name="home_manual">长按桌面空白处 → 添加小部件 / 原子组件 → 找到 Agent2API 的迷你（2×2，可拉成 3×2）、横向（4×2）、看板（4×4，可拉宽成 6×3）三个小组件 → 按需拖到 6×6 桌面；三款都支持任意拉宽 / 拉高，内容会按实际尺寸自动增减，每个组件可独立切换统计区间。若自动添加被系统拦截，请用此方式。</string>
     <string name="home_pinned">已发送添加请求，请在弹窗中确认</string>
     <string name="home_unsupported">系统未响应自动添加，请按下方手动步骤操作</string>
     <string name="home_open_config">打开配置 / 重新登录</string>

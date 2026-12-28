@@ -48,6 +48,7 @@ class ConfigActivity : ComponentActivity() {
         val passEt = findViewById<EditText>(R.id.password)
         val keyEt = findViewById<EditText>(R.id.gatewayKey)
         val rangeSpinner = findViewById<Spinner>(R.id.range)
+        val rangeLabel = findViewById<TextView>(R.id.rangeLabel)
         val status = findViewById<TextView>(R.id.status)
         val loginBtn = findViewById<Button>(R.id.login)
         val useSavedBtn = findViewById<Button>(R.id.useSaved)
@@ -59,11 +60,20 @@ class ConfigActivity : ComponentActivity() {
         )
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         rangeSpinner.adapter = adapter
+        val configuringWidget = appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID
+        rangeLabel.text = getString(
+            if (configuringWidget) R.string.cfg_range_label_widget else R.string.cfg_range_label_default
+        )
 
         lifecycleScope.launch {
+            WidgetStateStore.migrateLegacyIfNeeded(this@ConfigActivity)
             val savedPort = WidgetStateStore.savedPort(this@ConfigActivity)
             val savedUser = WidgetStateStore.username(this@ConfigActivity)
-            val savedRange = WidgetStateStore.range(this@ConfigActivity)
+            val savedRange = if (configuringWidget) {
+                WidgetStateStore.ensureWidgetRange(this@ConfigActivity, appWidgetId)
+            } else {
+                WidgetStateStore.defaultRange(this@ConfigActivity)
+            }
             val savedKey = SecureStore.getGatewayKey(this@ConfigActivity)
             val configured = WidgetStateStore.isConfigured(this@ConfigActivity)
             val hasSession = SecureStore.getRefreshToken(this@ConfigActivity) != null
@@ -94,10 +104,21 @@ class ConfigActivity : ComponentActivity() {
                 if (!spinnerReady) return
                 val range = WidgetStateStore.RANGES.getOrElse(position) { WidgetStateStore.DEFAULT_RANGE }
                 lifecycleScope.launch {
-                    WidgetStateStore.setRange(this@ConfigActivity, range)
-                    if (WidgetStateStore.isConfigured(this@ConfigActivity)) {
-                        RefreshScheduler.ensurePeriodic(this@ConfigActivity)
-                        RefreshScheduler.requestImmediate(this@ConfigActivity)
+                    val ctx = this@ConfigActivity
+                    if (configuringWidget) {
+                        val current = WidgetStateStore.rangeForWidget(ctx, appWidgetId)
+                        if (current == range) return@launch
+                        if (WidgetStateStore.isConfigured(ctx) && SecureStore.getRefreshToken(ctx) != null) {
+                            RefreshScheduler.ensurePeriodic(ctx)
+                            // 只修改当前组件区间，并立即切到该组件目标区间的缓存与刷新。
+                            WidgetInteraction.beginLoadingForWidget(ctx, appWidgetId, range)
+                        } else {
+                            WidgetStateStore.setWidgetRange(ctx, appWidgetId, range)
+                        }
+                    } else {
+                        // 应用入口：只修改“新组件默认区间”，不改已添加组件的独立区间。
+                        val current = WidgetStateStore.defaultRange(ctx)
+                        if (current != range) WidgetStateStore.setDefaultRange(ctx, range)
                     }
                 }
             }
@@ -137,10 +158,16 @@ class ConfigActivity : ComponentActivity() {
                             baseUrl = WidgetStateStore.baseUrlFor(port),
                             port = port,
                             username = user,
-                            range = range,
                         )
                         RefreshScheduler.ensurePeriodic(this@ConfigActivity)
-                        RefreshScheduler.requestImmediate(this@ConfigActivity)
+                        if (configuringWidget) {
+                            WidgetInteraction.beginLoadingForWidget(
+                                this@ConfigActivity, appWidgetId, range
+                            )
+                        } else {
+                            WidgetStateStore.setDefaultRange(this@ConfigActivity, range)
+                            RefreshScheduler.requestImmediate(this@ConfigActivity)
+                        }
                         status.text = getString(R.string.cfg_ok)
                         delay(450)
                         finishWithOk()
@@ -155,9 +182,21 @@ class ConfigActivity : ComponentActivity() {
         }
 
         useSavedBtn.setOnClickListener {
-            RefreshScheduler.ensurePeriodic(this)
-            RefreshScheduler.requestImmediate(this)
-            finishWithOk()
+            val range = WidgetStateStore.RANGES.getOrElse(rangeSpinner.selectedItemPosition) {
+                WidgetStateStore.DEFAULT_RANGE
+            }
+            lifecycleScope.launch {
+                RefreshScheduler.ensurePeriodic(this@ConfigActivity)
+                if (configuringWidget) {
+                    WidgetInteraction.beginLoadingForWidget(
+                        this@ConfigActivity, appWidgetId, range
+                    )
+                } else {
+                    WidgetStateStore.setDefaultRange(this@ConfigActivity, range)
+                    RefreshScheduler.requestImmediate(this@ConfigActivity)
+                }
+                finishWithOk()
+            }
         }
 
         findViewById<Button>(R.id.addHome).setOnClickListener {

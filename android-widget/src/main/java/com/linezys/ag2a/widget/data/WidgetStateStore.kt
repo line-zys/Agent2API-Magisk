@@ -1,23 +1,41 @@
 package com.linezys.ag2a.widget.data
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.linezys.ag2a.widget.MiniStatsWidgetReceiver
+import com.linezys.ag2a.widget.StatsWidgetReceiver
+import com.linezys.ag2a.widget.WideStatsWidgetReceiver
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
-/** 非敏感配置 + 最近一次报表缓存（DataStore）。敏感凭据见 SecureStore。 */
+/** 非敏感配置 + 按统计区间分别缓存的小组件数据（DataStore）。敏感凭据见 SecureStore。 */
 private val Context.widgetDataStore by preferencesDataStore(name = "ag2a_widget")
 
 object WidgetStateStore {
+    /** v0.5 及以前的单份缓存（仅用于迁移到按区间缓存）。 */
     private val KEY_STATE = stringPreferencesKey("state_json")
+    private const val STATE_PREFIX = "state_"
+
     private val KEY_BASE_URL = stringPreferencesKey("base_url")
     private val KEY_PORT = intPreferencesKey("port")
     private val KEY_USER = stringPreferencesKey("username")
+    /** 新添加组件的默认统计区间；已添加组件各自固定在自己的映射上。 */
     private val KEY_RANGE = stringPreferencesKey("range")
     private val KEY_CONFIGURED = booleanPreferencesKey("configured")
+    /** appWidgetId -> range 的 JSON 映射（每个桌面组件独立统计区间）。 */
+    private val KEY_WIDGET_RANGES = stringPreferencesKey("widget_ranges_json")
+    private val KEY_MIGRATED_V6 = booleanPreferencesKey("migrated_v6")
 
     const val DEFAULT_PORT = 3065
     const val ALT_PORT = 52018
@@ -43,23 +61,146 @@ object WidgetStateStore {
         return RANGES[(idx + 1).mod(RANGES.size)]
     }
 
-    suspend fun readState(context: Context): WidgetState {
-        val prefs = context.widgetDataStore.data.first()
-        val saved = WidgetState.fromJson(prefs[KEY_STATE])
+    private fun normalizeRange(range: String): String =
+        if (range in RANGES) range else DEFAULT_RANGE
+
+    private fun stateKey(range: String) = stringPreferencesKey(STATE_PREFIX + range)
+
+    private fun parseWidgetRangeMap(raw: String?): Map<Int, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val o = JSONObject(raw)
+            val out = LinkedHashMap<Int, String>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val id = k.toIntOrNull() ?: continue
+                val range = o.optString(k)
+                if (range in RANGES) out[id] = range
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun encodeWidgetRangeMap(map: Map<Int, String>): String {
+        val o = JSONObject()
+        map.forEach { (id, range) -> o.put(id.toString(), range) }
+        return o.toString()
+    }
+
+    private fun legacyState(prefs: androidx.datastore.preferences.core.Preferences): WidgetState? {
+        val raw = prefs[KEY_STATE] ?: return null
+        return WidgetState.fromJson(raw)
+    }
+
+    private fun defaultRange(prefs: androidx.datastore.preferences.core.Preferences): String {
+        prefs[KEY_RANGE]?.takeIf { it in RANGES }?.let { return it }
+        if (prefs[KEY_MIGRATED_V6] != true) {
+            val legacy = legacyState(prefs)
+            if (legacy != null && legacy.rangeKey in RANGES) return legacy.rangeKey
+        }
+        return DEFAULT_RANGE
+    }
+
+    private fun widgetRange(
+        prefs: androidx.datastore.preferences.core.Preferences,
+        appWidgetId: Int,
+    ): String {
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            parseWidgetRangeMap(prefs[KEY_WIDGET_RANGES])[appWidgetId]
+                ?.takeIf { it in RANGES }
+                ?.let { return it }
+        }
+        return defaultRange(prefs)
+    }
+
+    private fun stateForRange(
+        prefs: androidx.datastore.preferences.core.Preferences,
+        range: String,
+    ): WidgetState? {
+        prefs[stateKey(range)]?.let { return WidgetState.fromJson(it) }
+        if (prefs[KEY_MIGRATED_V6] != true) {
+            val legacy = legacyState(prefs) ?: return null
+            val legacyRange = prefs[KEY_RANGE]?.takeIf { it in RANGES } ?: legacy.rangeKey
+            if (legacyRange == range) return legacy
+        }
+        return null
+    }
+
+    private fun resolveState(
+        prefs: androidx.datastore.preferences.core.Preferences,
+        range: String,
+    ): WidgetState {
+        val saved = stateForRange(prefs, range)
         val legacyConfigured = prefs[KEY_BASE_URL] != null && prefs[KEY_USER] != null
-        val configured = prefs[KEY_CONFIGURED] ?: (saved.configured || legacyConfigured)
-        val base = prefs[KEY_BASE_URL] ?: saved.baseUrl
-        val range = prefs[KEY_RANGE] ?: saved.rangeKey
-        return saved.copy(
+        val configured = prefs[KEY_CONFIGURED] ?: (saved?.configured == true || legacyConfigured)
+        val base = prefs[KEY_BASE_URL] ?: saved?.baseUrl ?: baseUrlFor(DEFAULT_PORT)
+        val baseState = saved ?: WidgetState()
+        // 已配置但该区间尚未缓存任何数据时，先显示加载态，避免闪一屏 0。
+        val loading = if (saved != null) {
+            saved.loading
+        } else {
+            configured && baseState.error == null && !baseState.needLogin
+        }
+        return baseState.copy(
             configured = configured,
             baseUrl = base,
+            loading = loading,
             rangeKey = range,
             rangeLabel = rangeLabel(range),
         )
     }
 
-    suspend fun writeState(context: Context, state: WidgetState) {
-        context.widgetDataStore.edit { it[KEY_STATE] = state.toJson() }
+    /**
+     * 在 Glance composition 中观察当前组件（含其独立区间）的状态。
+     * DataStore 一有写入，活跃的 Glance session 会立即重组，不再等到 45 秒会话过期。
+     */
+    fun observeWidgetState(context: Context, appWidgetId: Int): Flow<WidgetState> =
+        context.widgetDataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { prefs -> resolveState(prefs, widgetRange(prefs, appWidgetId)) }
+            .distinctUntilChanged()
+
+    suspend fun readWidgetState(context: Context, appWidgetId: Int): WidgetState {
+        val prefs = context.widgetDataStore.data.first()
+        return resolveState(prefs, widgetRange(prefs, appWidgetId))
+    }
+
+    suspend fun readResolvedState(context: Context, range: String): WidgetState {
+        val prefs = context.widgetDataStore.data.first()
+        return resolveState(prefs, normalizeRange(range))
+    }
+
+    suspend fun readDefaultState(context: Context): WidgetState {
+        val prefs = context.widgetDataStore.data.first()
+        return resolveState(prefs, defaultRange(prefs))
+    }
+
+    /** 兼容旧入口（应用首页状态展示）：读取所有活跃区间里最近更新的一份。 */
+    suspend fun readState(context: Context): WidgetState = readLatestState(context)
+
+    suspend fun readLatestState(context: Context): WidgetState {
+        val ranges = activeRanges(context)
+        val states = ranges.map { range -> readResolvedState(context, range) }
+        return states.maxByOrNull { it.lastUpdated } ?: readDefaultState(context)
+    }
+
+    suspend fun readRangeStateOrNull(context: Context, range: String): WidgetState? {
+        val prefs = context.widgetDataStore.data.first()
+        return stateForRange(prefs, normalizeRange(range))
+    }
+
+    /** 写入某个统计区间的缓存（不会改动默认区间或其它区间）。 */
+    suspend fun writeRangeState(context: Context, state: WidgetState) {
+        val range = normalizeRange(state.rangeKey)
+        val cleaned = state.copy(rangeKey = range, rangeLabel = rangeLabel(range))
+        context.widgetDataStore.edit { it[stateKey(range)] = cleaned.toJson() }
+    }
+
+    suspend fun removeRangeState(context: Context, range: String) {
+        context.widgetDataStore.edit { it.remove(stateKey(normalizeRange(range))) }
     }
 
     suspend fun baseUrl(context: Context): String {
@@ -67,8 +208,16 @@ object WidgetStateStore {
         return prefs[KEY_BASE_URL] ?: baseUrlFor(prefs[KEY_PORT] ?: DEFAULT_PORT)
     }
 
-    suspend fun range(context: Context): String =
-        context.widgetDataStore.data.first()[KEY_RANGE] ?: DEFAULT_RANGE
+    /** 新组件默认区间。 */
+    suspend fun defaultRange(context: Context): String =
+        defaultRange(context.widgetDataStore.data.first())
+
+    suspend fun setDefaultRange(context: Context, range: String) {
+        val r = normalizeRange(range)
+        context.widgetDataStore.edit {
+            if (it[KEY_RANGE] != r) it[KEY_RANGE] = r
+        }
+    }
 
     /** 已保存的端口；从未配置过返回 null（用于首次自动探测）。 */
     suspend fun savedPort(context: Context): Int? =
@@ -88,22 +237,154 @@ object WidgetStateStore {
         baseUrl: String,
         port: Int,
         username: String,
-        range: String,
     ) {
         context.widgetDataStore.edit {
             it[KEY_BASE_URL] = baseUrl
             it[KEY_PORT] = port
             it[KEY_USER] = username
-            it[KEY_RANGE] = range
             it[KEY_CONFIGURED] = true
         }
     }
 
-    suspend fun setRange(context: Context, range: String) {
-        context.widgetDataStore.edit { it[KEY_RANGE] = range }
+    /**
+     * 确保指定桌面组件已固定到某个区间（默认取当前新组件默认值）。
+     * 这样之后在应用入口修改默认区间，不会影响已添加的旧组件。
+     */
+    suspend fun ensureWidgetRange(context: Context, appWidgetId: Int): String {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return defaultRange(context)
+        migrateLegacyIfNeeded(context)
+        val prefs = context.widgetDataStore.data.first()
+        parseWidgetRangeMap(prefs[KEY_WIDGET_RANGES])[appWidgetId]
+            ?.takeIf { it in RANGES }
+            ?.let { return it }
+        var resolved = defaultRange(prefs)
+        context.widgetDataStore.edit { p ->
+            val map = parseWidgetRangeMap(p[KEY_WIDGET_RANGES]).toMutableMap()
+            val existing = map[appWidgetId]
+            if (existing != null && existing in RANGES) {
+                resolved = existing
+            } else {
+                val def = defaultRange(p)
+                map[appWidgetId] = def
+                p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(map)
+                resolved = def
+            }
+        }
+        return resolved
     }
 
-    /** 清除配置（保留已缓存数据？不：标记未配置并清空状态）。 */
+    /** 读取组件当前区间（不主动写入；配置页/回调前通常会先 ensureWidgetRange）。 */
+    suspend fun rangeForWidget(context: Context, appWidgetId: Int): String {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return defaultRange(context)
+        migrateLegacyIfNeeded(context)
+        val prefs = context.widgetDataStore.data.first()
+        return widgetRange(prefs, appWidgetId)
+    }
+
+    suspend fun setWidgetRange(context: Context, appWidgetId: Int, range: String) {
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        val r = normalizeRange(range)
+        val prefs = context.widgetDataStore.data.first()
+        if (parseWidgetRangeMap(prefs[KEY_WIDGET_RANGES])[appWidgetId] == r) return
+        context.widgetDataStore.edit { p ->
+            val map = parseWidgetRangeMap(p[KEY_WIDGET_RANGES]).toMutableMap()
+            if (map[appWidgetId] != r) {
+                map[appWidgetId] = r
+                p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(map)
+            }
+        }
+    }
+
+    suspend fun removeWidgetRanges(context: Context, appWidgetIds: Collection<Int>) {
+        if (appWidgetIds.isEmpty()) return
+        context.widgetDataStore.edit { p ->
+            val map = parseWidgetRangeMap(p[KEY_WIDGET_RANGES]).toMutableMap()
+            var changed = false
+            appWidgetIds.forEach { id ->
+                if (map.remove(id) != null) changed = true
+            }
+            if (changed) p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(map)
+        }
+    }
+
+    /**
+     * 当前桌面所有活跃组件的去重统计区间（保序，用于周期/即时刷新）。
+     * 若桌面暂无组件（例如仅从应用入口配置），退回默认区间。
+     */
+    suspend fun activeRanges(context: Context): List<String> {
+        migrateLegacyIfNeeded(context)
+        val prefs = context.widgetDataStore.data.first()
+        val ids = boundWidgetIds(context)
+        val def = defaultRange(prefs)
+        val stored = parseWidgetRangeMap(prefs[KEY_WIDGET_RANGES])
+        val missing = ids.any { id ->
+            val current = stored[id]
+            current == null || current !in RANGES
+        }
+        // 只给缺失映射的已绑定组件补默认值；不删除尚未出现在 AppWidgetManager 里的新配置映射。
+        val effectivePrefs = if (missing) {
+            context.widgetDataStore.edit { p ->
+                val current = parseWidgetRangeMap(p[KEY_WIDGET_RANGES]).toMutableMap()
+                ids.forEach { id ->
+                    val existing = current[id]
+                    if (existing == null || existing !in RANGES) current[id] = def
+                }
+                p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(current)
+            }
+        } else {
+            prefs
+        }
+        val map = parseWidgetRangeMap(effectivePrefs[KEY_WIDGET_RANGES])
+        val ranges = ids.mapNotNull { id -> (map[id] ?: def).takeIf { it in RANGES } }.distinct()
+        return ranges.ifEmpty { listOf(def) }
+    }
+
+    private fun boundWidgetIds(context: Context): List<Int> {
+        val awm = AppWidgetManager.getInstance(context)
+        val ids = LinkedHashSet<Int>()
+        listOf(
+            StatsWidgetReceiver::class.java,
+            MiniStatsWidgetReceiver::class.java,
+            WideStatsWidgetReceiver::class.java,
+        ).forEach { cls ->
+            val component = ComponentName(context, cls)
+            val bound = awm.getAppWidgetIds(component)
+            if (bound.isNotEmpty()) ids.addAll(bound.toList())
+        }
+        return ids.toList()
+    }
+
+    /**
+     * v0.5 → v0.6 一次性迁移：
+     * - 旧全局区间成为“新组件默认区间”；
+     * - 旧单份缓存复制到对应区间的缓存；
+     * - 已存在的桌面组件全部固定到旧全局区间，之后改默认不影响它们。
+     */
+    suspend fun migrateLegacyIfNeeded(context: Context) {
+        val prefs = context.widgetDataStore.data.first()
+        if (prefs[KEY_MIGRATED_V6] == true) return
+        val ids = boundWidgetIds(context)
+        context.widgetDataStore.edit { p ->
+            if (p[KEY_MIGRATED_V6] == true) return@edit
+            val legacy = p[KEY_STATE]?.let { WidgetState.fromJson(it) }
+            val def = p[KEY_RANGE]?.takeIf { it in RANGES }
+                ?: legacy?.rangeKey?.takeIf { it in RANGES }
+                ?: DEFAULT_RANGE
+            p[KEY_RANGE] = def
+            if (legacy != null && p[stateKey(def)] == null) {
+                p[stateKey(def)] = legacy.copy(
+                    rangeKey = def,
+                    rangeLabel = rangeLabel(def),
+                ).toJson()
+            }
+            val map = parseWidgetRangeMap(p[KEY_WIDGET_RANGES]).toMutableMap()
+            ids.forEach { id -> if (id !in map) map[id] = def }
+            p[KEY_WIDGET_RANGES] = encodeWidgetRangeMap(map)
+            p[KEY_MIGRATED_V6] = true
+        }
+    }
+
+    /** 清除配置（保留每个组件的区间映射，清空已缓存数据）。 */
     suspend fun clearConfig(context: Context) {
         context.widgetDataStore.edit {
             it.remove(KEY_BASE_URL)
@@ -111,6 +392,7 @@ object WidgetStateStore {
             it.remove(KEY_USER)
             it.remove(KEY_CONFIGURED)
             it.remove(KEY_STATE)
+            RANGES.forEach { range -> it.remove(stateKey(range)) }
         }
     }
 }
