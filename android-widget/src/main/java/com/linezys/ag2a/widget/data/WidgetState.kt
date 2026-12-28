@@ -44,6 +44,8 @@ data class WidgetState(
     val exchangeRate: Double = 7.2,
     val trend: List<TrendPoint> = emptyList(),
     val topModels: List<RowStat> = emptyList(),
+    /** 当前区间内有 token 用量的模型总数（topModels 只缓存前 5 条）。 */
+    val modelCount: Int = 0,
 ) {
     fun toJson(): String {
         val o = JSONObject()
@@ -82,6 +84,7 @@ data class WidgetState(
                 )
             }
         })
+        o.put("modelCount", modelCount)
         return o.toString()
     }
 
@@ -133,6 +136,7 @@ data class WidgetState(
                     exchangeRate = o.optDouble("exchangeRate", 7.2),
                     trend = trend,
                     topModels = models,
+                    modelCount = o.optInt("modelCount", 0),
                 )
             } catch (_: Exception) {
                 WidgetState()

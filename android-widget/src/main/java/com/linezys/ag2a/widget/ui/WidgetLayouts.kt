@@ -185,17 +185,19 @@ private fun BrandMark(fontSp: Int) {
 
 @Composable
 private fun RefreshButton(state: WidgetState, sizeDp: Int, fontSp: Int) {
+    // 加载时按钮底色切到 accent 柔和底，配合原生 CircularProgressIndicator 转圈
+    val background = if (state.loading) Theme.primarySoft else Theme.glassStrong
     Box(
         modifier = GlanceModifier
             .size(sizeDp.dp)
-            .background(Theme.glassStrong)
+            .background(background)
             .cornerRadius((sizeDp / 2f).dp)
             .clickable(actionRunCallback<RefreshCallback>()),
         contentAlignment = Alignment.Center,
     ) {
         if (state.loading) {
             CircularProgressIndicator(
-                modifier = GlanceModifier.size((sizeDp * 0.46f).dp),
+                modifier = GlanceModifier.size((sizeDp * 0.52f).dp),
                 color = Theme.accent,
             )
         } else {
@@ -210,6 +212,21 @@ private fun RefreshButton(state: WidgetState, sizeDp: Int, fontSp: Int) {
             )
         }
     }
+}
+
+/** 顶栏/底栏状态：加载中显示强调色「同步中…」，空闲时显示最近更新时间。 */
+@Composable
+private fun UpdateStatus(state: WidgetState, fontSp: Int = 10) {
+    val loading = state.loading
+    Text(
+        updateTime(state),
+        style = TextStyle(
+            color = if (loading) Theme.accent else Theme.textTertiary,
+            fontSize = fontSp.sp,
+            fontWeight = if (loading) FontWeight.Medium else FontWeight.Normal,
+        ),
+        maxLines = 1,
+    )
 }
 
 /** 小尺寸区间标签：点击在 6 个区间之间循环切换（MINI 与紧凑 WIDE 复用）。 */
@@ -676,11 +693,7 @@ private fun WideCompactBody(
                 modifier = GlanceModifier.fillMaxWidth().height(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    updateTime(state),
-                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
-                    maxLines = 1,
-                )
+                UpdateStatus(state, 10)
                 Spacer(GlanceModifier.defaultWeight())
                 Text(
                     "打开面板 ›",
@@ -748,11 +761,7 @@ private fun WideRegularBody(
             if (state.error != null) {
                 ErrorLine(state.error, maxChars = maxCharsFor(errorAvail, 10), fontSp = 10)
             } else {
-                Text(
-                    updateTime(state),
-                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
-                    maxLines = 1,
-                )
+                UpdateStatus(state, 10)
             }
             Spacer(GlanceModifier.width(6.dp))
             RefreshButton(state, if (tall) 26 else 24, if (tall) 15 else 14)
@@ -810,6 +819,7 @@ private fun WideRegularBody(
             }
             Spacer(GlanceModifier.width(gapX.dp))
             WideUsagePanel(
+                state = state,
                 slices = slices,
                 widthDp = rightW,
                 heightDp = bodyH,
@@ -853,6 +863,7 @@ private fun WideRegularBody(
 
 @Composable
 private fun WideUsagePanel(
+    state: WidgetState,
     slices: List<UsageSlice>,
     widthDp: Float,
     heightDp: Float,
@@ -869,20 +880,34 @@ private fun WideUsagePanel(
     val showTitle = heightDp >= 84f && innerH >= 74f
     val titleH = 13f
     val gapTitle = 3f
+    val footerH = 14f
+    val gapFooter = 2f
     val rowFont = when {
         contentW >= 310f -> 12
         contentW < 240f -> 10
         else -> 11
     }
     val trackH = if (heightDp >= 110f) 5.dp else 4.dp
-    val rowGap = when {
-        innerH >= 150f -> 9.dp
-        innerH >= 108f -> 6.dp
-        else -> 4.dp
+    val baseGap = when {
+        innerH >= 150f -> 7f
+        innerH >= 108f -> 5f
+        else -> 4f
     }
     val rowH = rowFont * 1.32f + 2.5f + trackH.value
-    val availH = innerH - (if (showTitle) titleH + gapTitle else 0f)
-    val maxRows = ((availH + rowGap.value) / (rowH + rowGap.value)).toInt().coerceIn(1, 5)
+    val titleCost = if (showTitle) titleH + gapTitle else 0f
+    val availNoFooter = (innerH - titleCost).coerceAtLeast(20f)
+    val rowsNoFooter = usageRowsFor(availNoFooter, rowH, baseGap)
+    val rowsWithFooter = usageRowsFor(
+        (availNoFooter - footerH - gapFooter).coerceAtLeast(20f), rowH, baseGap
+    )
+    // 面板较高时底部加一行「共 N 个模型 · HH:mm 更新」轻摘要；若加摘要会少显示模型行则让位给模型
+    val showFooter = heightDp >= 102f && innerH >= 90f &&
+        !(rowsWithFooter < rowsNoFooter && slices.size > rowsWithFooter)
+    val availH = (
+        availNoFooter - (if (showFooter) footerH + gapFooter else 0f)
+    ).coerceAtLeast(20f)
+    val maxRows = usageRowsFor(availH, rowH, baseGap)
+    val modelCount = maxOf(state.modelCount, slices.count { it.label != "其他" })
 
     GlassCard(
         modifier = GlanceModifier.width(widthDp.dp).height(heightDp.dp),
@@ -890,7 +915,7 @@ private fun WideUsagePanel(
         padH = padH.dp,
         padV = padV.dp,
     ) {
-        Column(modifier = GlanceModifier.fillMaxWidth()) {
+        Column(modifier = GlanceModifier.fillMaxWidth().height(innerH.dp)) {
             if (showTitle) {
                 Row(
                     modifier = GlanceModifier.fillMaxWidth().height(titleH.dp),
@@ -916,16 +941,78 @@ private fun WideUsagePanel(
                 }
                 Spacer(GlanceModifier.height(gapTitle.dp))
             }
-            UsageList(
-                slices = slices,
-                listWidth = innerW,
-                maxRows = maxRows,
-                fontSp = rowFont,
-                trackHeight = trackH,
-                rowGap = rowGap,
-                emptyText = "暂无用量",
+            if (slices.isEmpty()) {
+                Spacer(GlanceModifier.defaultWeight())
+                Text(
+                    "暂无用量",
+                    style = TextStyle(color = Theme.textTertiary, fontSize = rowFont.sp),
+                    maxLines = 1,
+                )
+                if (showFooter) {
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidePanelFooter(state, modelCount, innerW)
+                }
+            } else {
+                val shown = slices.take(maxRows)
+                // 自适应均匀拉开花距：顶部/行间/底部均分剩余高度；触顶后多余空间只加到上下边缘
+                val gapBudget = (availH - 1.5f).coerceAtLeast(0f)
+                val leftover = (gapBudget - shown.size * rowH).coerceAtLeast(0f)
+                val rawGap = leftover / (shown.size + 1)
+                val gap = rawGap.coerceAtMost(13f)
+                val extra = (leftover - gap * (shown.size + 1)).coerceAtLeast(0f)
+                val edgeGap = gap + extra / 2f
+
+                Spacer(GlanceModifier.height(edgeGap.dp))
+                shown.forEachIndexed { index, slice ->
+                    if (index > 0) Spacer(GlanceModifier.height(gap.dp))
+                    UsageRow(slice, innerW, rowFont, trackH)
+                }
+                Spacer(GlanceModifier.height(edgeGap.dp))
+                if (showFooter) {
+                    Spacer(GlanceModifier.height(gapFooter.dp))
+                    WidePanelFooter(state, modelCount, innerW)
+                }
+            }
+        }
+    }
+}
+
+private fun usageRowsFor(avail: Float, rowH: Float, baseGap: Float): Int =
+    ((avail + baseGap) / (rowH + baseGap)).toInt().coerceIn(1, 5)
+
+@Composable
+private fun WidePanelFooter(state: WidgetState, modelCount: Int, innerW: Float) {
+    val timeText = when {
+        state.loading -> "同步中…"
+        state.lastUpdated > 0L -> shortTime(state.lastUpdated) + " 更新"
+        else -> "尚未同步"
+    }
+    val timeColor = if (state.loading) Theme.accent else Theme.textTertiary
+    if (innerW >= 118f && modelCount > 0) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "共 $modelCount 个模型",
+                style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
+                maxLines = 1,
+                modifier = GlanceModifier.defaultWeight(),
+            )
+            Spacer(GlanceModifier.width(4.dp))
+            Text(
+                timeText,
+                style = TextStyle(color = timeColor, fontSize = 10.sp),
+                maxLines = 1,
             )
         }
+    } else {
+        val text = if (modelCount > 0) "$modelCount 模型 · $timeText" else timeText
+        Text(
+            text,
+            style = TextStyle(color = timeColor, fontSize = 10.sp),
+            maxLines = 1,
+        )
     }
 }
 
@@ -1117,17 +1204,9 @@ private fun FullBody(
             if (state.error != null) {
                 ErrorLine(state.error, maxChars = maxCharsFor(contentW - 70f, 10), fontSp = 10)
                 Spacer(GlanceModifier.defaultWeight())
-                Text(
-                    updateTime(state),
-                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
-                    maxLines = 1,
-                )
+                UpdateStatus(state, 10)
             } else {
-                Text(
-                    updateTime(state),
-                    style = TextStyle(color = Theme.textTertiary, fontSize = 10.sp),
-                    maxLines = 1,
-                )
+                UpdateStatus(state, 10)
                 Spacer(GlanceModifier.defaultWeight())
                 Text(
                     "打开面板 ›",
@@ -1456,14 +1535,14 @@ private fun shortRangeLabel(key: String): String = when (key) {
     else -> key
 }
 
-private fun updateTime(state: WidgetState): String =
-    if (state.lastUpdated > 0L) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(state.lastUpdated)) + " 更新"
-    } else if (state.loading) {
-        "刷新中…"
-    } else {
-        "尚未同步"
-    }
+private fun shortTime(timestamp: Long): String =
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestamp))
+
+private fun updateTime(state: WidgetState): String = when {
+    state.loading -> "同步中…"
+    state.lastUpdated > 0L -> shortTime(state.lastUpdated) + " 更新"
+    else -> "尚未同步"
+}
 
 /** 长数字自动缩小主字号，避免窄小组件被裁切。 */
 private fun fitHeroSize(base: Int, text: String): Int {

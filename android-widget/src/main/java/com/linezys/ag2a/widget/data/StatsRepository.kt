@@ -248,6 +248,7 @@ object StatsRepository {
             exchangeRate = rate,
             trend = trend,
             topModels = models.take(5),
+            modelCount = models.count { it.tokens > 0 },
         )
     }
 }

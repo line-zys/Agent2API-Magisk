@@ -14,6 +14,8 @@ import com.linezys.ag2a.widget.ui.DonutRenderer
 import com.linezys.ag2a.widget.ui.UsageSlice
 import com.linezys.ag2a.widget.ui.UsageSlices
 import com.linezys.ag2a.widget.ui.WidgetContent
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 enum class WidgetStyle { MINI, WIDE, FULL }
 
@@ -58,9 +60,14 @@ class MiniStatsWidget : BaseStatsWidget(WidgetStyle.MINI)
 /** 横向 4x2（可拉到 6x2 / 加高）：主指标 + 模型分布。 */
 class WideStatsWidget : BaseStatsWidget(WidgetStyle.WIDE)
 
-/** 刷新所有类型的桌面小组件。 */
+/**
+ * 刷新所有类型的桌面小组件。
+ * 三类并行入队，尽量缩短多个组件先后刷新造成的高亮/数据短暂不一致窗口。
+ */
 suspend fun updateAllWidgets(context: Context) {
-    MiniStatsWidget().updateAll(context)
-    WideStatsWidget().updateAll(context)
-    StatsWidget().updateAll(context)
+    coroutineScope {
+        launch { MiniStatsWidget().updateAll(context) }
+        launch { WideStatsWidget().updateAll(context) }
+        launch { StatsWidget().updateAll(context) }
+    }
 }

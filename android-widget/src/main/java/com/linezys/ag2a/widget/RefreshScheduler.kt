@@ -28,16 +28,23 @@ object RefreshScheduler {
             .enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
-    fun requestImmediate(context: Context) {
+    /** 返回是否成功入队（供交互入口在失败时回退乐观 loading 状态）。 */
+    fun requestImmediate(context: Context): Boolean {
         val wm = WorkManager.getInstance(context)
         val expedited = OneTimeWorkRequestBuilder<StatsRefreshWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
-        try {
+        return try {
             wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, expedited)
+            true
         } catch (_: Exception) {
-            val fallback = OneTimeWorkRequestBuilder<StatsRefreshWorker>().build()
-            wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, fallback)
+            try {
+                val fallback = OneTimeWorkRequestBuilder<StatsRefreshWorker>().build()
+                wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, fallback)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
