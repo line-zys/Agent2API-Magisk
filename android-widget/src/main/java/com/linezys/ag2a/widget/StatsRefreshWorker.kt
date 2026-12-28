@@ -94,7 +94,7 @@ class StatsRefreshWorker(
             return Result.success()
         }
 
-        var access = initialAccess
+        var access: String = initialAccess
         val gatewayKey = SecureStore.getGatewayKey(context)
         var anyIoError = false
         var needLogin = false
