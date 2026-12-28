@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 全局默认禁止明文 -->
+    <base-config cleartextTrafficPermitted="false" />
+
+    <!-- 仅本机网关允许 http（端口可配，默认 3065 / 备选 52018） -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

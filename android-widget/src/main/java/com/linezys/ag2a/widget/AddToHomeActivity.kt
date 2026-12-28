@@ -1,0 +1,256 @@
+package com.linezys.ag2a.widget
+
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.SeekBar
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.core.content.ContextCompat
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.lifecycle.lifecycleScope
+import com.linezys.ag2a.widget.data.WidgetAppearance
+import com.linezys.ag2a.widget.data.WidgetLook
+import com.linezys.ag2a.widget.data.WidgetStateStore
+import com.linezys.ag2a.widget.ui.AppWindow
+import com.linezys.ag2a.widget.ui.StylePreviewView
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 应用入口 / 控制中心：
+ * - 网关状态卡（配置状态 + 打开配置 + 立即刷新）
+ * - 三款小组件自动添加（优先 requestPinAppWidget，系统拦截时回退手动说明）
+ * - 外观风格卡：石墨玻璃 / 液态玻璃双实时预览 + 全局切换 + 液态玻璃透明度滑杆与三档快捷值
+ * - 可折叠的手动添加说明
+ */
+class AddToHomeActivity : ComponentActivity() {
+
+    private lateinit var previewGraphite: StylePreviewView
+    private lateinit var previewLiquid: StylePreviewView
+    private lateinit var styleGraphite: View
+    private lateinit var styleLiquid: View
+    private lateinit var liquidPanel: View
+    private lateinit var seek: SeekBar
+    private lateinit var opacityValue: TextView
+    private lateinit var presetClear: TextView
+    private lateinit var presetBalanced: TextView
+    private lateinit var presetThick: TextView
+    private lateinit var gatewayDot: View
+    private var appearance = WidgetAppearance()
+    private var saveJob: Job? = null
+    private var appearanceTouched = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_add_to_home)
+        AppWindow.setup(
+            this,
+            findViewById(R.id.root),
+            findViewById(R.id.scroll),
+        )
+        WidgetInitializer.ensure(this)
+
+        styleGraphite = findViewById(R.id.styleGraphite)
+        styleLiquid = findViewById(R.id.styleLiquid)
+        previewGraphite = findViewById(R.id.previewGraphite)
+        previewLiquid = findViewById(R.id.previewLiquid)
+        liquidPanel = findViewById(R.id.liquidOpacityPanel)
+        seek = findViewById(R.id.liquidOpacity)
+        opacityValue = findViewById(R.id.opacityValue)
+        presetClear = findViewById(R.id.presetClear)
+        presetBalanced = findViewById(R.id.presetBalanced)
+        presetThick = findViewById(R.id.presetThick)
+        gatewayDot = findViewById(R.id.gatewayDot)
+
+        val status = findViewById<TextView>(R.id.status)
+        val configStatus = findViewById<TextView>(R.id.configStatus)
+
+        findViewById<View>(R.id.auto).setOnClickListener {
+            pinWidget(StatsWidgetReceiver::class.java, StatsWidget(), status, configStatus)
+        }
+        findViewById<View>(R.id.autoMini).setOnClickListener {
+            pinWidget(MiniStatsWidgetReceiver::class.java, MiniStatsWidget(), status, configStatus)
+        }
+        findViewById<View>(R.id.autoWide).setOnClickListener {
+            pinWidget(WideStatsWidgetReceiver::class.java, WideStatsWidget(), status, configStatus)
+        }
+        findViewById<View>(R.id.openConfig).setOnClickListener {
+            startActivity(Intent(this, ConfigActivity::class.java))
+        }
+        findViewById<View>(R.id.refreshNow).setOnClickListener {
+            WidgetInitializer.ensure(this)
+            RefreshScheduler.requestImmediate(this)
+            status.text = getString(R.string.home_refresh_queued)
+        }
+
+        setupAppearanceControls()
+        setupManualToggle()
+        renderAppearance()
+        lifecycleScope.launch {
+            val saved = WidgetStateStore.readAppearance(this@AddToHomeActivity).normalized()
+            if (!appearanceTouched) {
+                appearance = saved
+                renderAppearance()
+            }
+        }
+    }
+
+    private fun setupManualToggle() {
+        val header = findViewById<View>(R.id.manualHeader)
+        val arrow = findViewById<TextView>(R.id.manualArrow)
+        val body = findViewById<TextView>(R.id.manualBody)
+        header.setOnClickListener {
+            val expand = body.visibility != View.VISIBLE
+            body.visibility = if (expand) View.VISIBLE else View.GONE
+            arrow.text = if (expand) "▾" else "▸"
+            header.contentDescription = if (expand) {
+                getString(R.string.home_manual_title) + " · 收起"
+            } else {
+                getString(R.string.home_manual_title) + " · 展开"
+            }
+        }
+    }
+
+    private fun setupAppearanceControls() {
+        styleGraphite.setOnClickListener { selectLook(WidgetLook.GRAPHITE) }
+        styleLiquid.setOnClickListener { selectLook(WidgetLook.LIQUID) }
+
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val value = WidgetAppearance.clampOpacity(
+                    WidgetAppearance.MIN_OPACITY + progress
+                )
+                appearanceTouched = true
+                appearance = appearance.copy(liquidOpacity = value)
+                renderAppearance()
+                scheduleAppearanceSave(immediate = false)
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                scheduleAppearanceSave(immediate = true)
+            }
+        })
+
+        presetClear.setOnClickListener { applyPreset(70) }
+        presetBalanced.setOnClickListener { applyPreset(85) }
+        presetThick.setOnClickListener { applyPreset(100) }
+    }
+
+    private fun applyPreset(value: Int) {
+        appearanceTouched = true
+        val clamped = WidgetAppearance.clampOpacity(value)
+        appearance = appearance.copy(look = WidgetLook.LIQUID, liquidOpacity = clamped)
+        renderAppearance()
+        scheduleAppearanceSave(immediate = true)
+    }
+
+    private fun selectLook(look: WidgetLook) {
+        if (appearance.look == look) return
+        appearanceTouched = true
+        appearance = appearance.copy(look = look)
+        renderAppearance()
+        scheduleAppearanceSave(immediate = true)
+    }
+
+    /** 合并风格与透明度写入并防抖刷新所有小组件；拖动滑杆时 140ms 合并一次。 */
+    private fun scheduleAppearanceSave(immediate: Boolean) {
+        val target = appearance.normalized()
+        saveJob?.cancel()
+        saveJob = lifecycleScope.launch {
+            if (!immediate) delay(140)
+            WidgetStateStore.setAppearance(applicationContext, target.look, target.liquidOpacity)
+            updateAllWidgets(applicationContext)
+        }
+    }
+
+    /** 同步双预览、选中态、滑杆、数值与液态专属透明度面板。 */
+    private fun renderAppearance() {
+        val a = appearance.normalized()
+        styleGraphite.isSelected = a.look == WidgetLook.GRAPHITE
+        styleLiquid.isSelected = a.look == WidgetLook.LIQUID
+        previewGraphite.setAppearance(WidgetLook.GRAPHITE, a.liquidOpacity)
+        previewLiquid.setAppearance(WidgetLook.LIQUID, a.liquidOpacity)
+        liquidPanel.visibility = if (a.look == WidgetLook.LIQUID) View.VISIBLE else View.GONE
+
+        val progress = a.liquidOpacity - WidgetAppearance.MIN_OPACITY
+        if (seek.progress != progress) seek.progress = progress
+        opacityValue.text = "${a.liquidOpacity}%"
+        presetClear.isSelected = a.liquidOpacity == 70
+        presetBalanced.isSelected = a.liquidOpacity == 85
+        presetThick.isSelected = a.liquidOpacity == 100
+    }
+
+    private fun <T : GlanceAppWidgetReceiver> pinWidget(
+        receiver: Class<T>,
+        widget: GlanceAppWidget,
+        status: TextView,
+        configStatus: TextView,
+    ) {
+        val awm = AppWidgetManager.getInstance(this)
+        if (!awm.isRequestPinAppWidgetSupported) {
+            status.text = getString(R.string.home_unsupported)
+            return
+        }
+        lifecycleScope.launch {
+            val ok = try {
+                GlanceAppWidgetManager(this@AddToHomeActivity).requestPinGlanceAppWidget(
+                    receiver,
+                    widget,
+                    null,
+                    null,
+                )
+            } catch (_: Exception) {
+                false
+            }
+            status.text = getString(if (ok) R.string.home_pinned else R.string.home_unsupported)
+            refreshConfigStatus(configStatus)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshConfigStatus(findViewById(R.id.configStatus))
+    }
+
+    private fun refreshConfigStatus(view: TextView) {
+        lifecycleScope.launch {
+            val configured = WidgetStateStore.isConfigured(this@AddToHomeActivity)
+            if (!configured) {
+                view.text = getString(R.string.home_not_configured)
+                gatewayDot.backgroundTintList =
+                    ContextCompat.getColorStateList(this@AddToHomeActivity, R.color.w_text_tertiary)
+                return@launch
+            }
+            val state = WidgetStateStore.readState(this@AddToHomeActivity)
+            val port = WidgetStateStore.savedPort(this@AddToHomeActivity)
+                ?: WidgetStateStore.DEFAULT_PORT
+            val user = WidgetStateStore.username(this@AddToHomeActivity)
+            val updated = if (state.lastUpdated > 0) {
+                SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(state.lastUpdated))
+            } else {
+                "尚未同步"
+            }
+            view.text = getString(R.string.home_config_status, port, user, updated)
+            if (state.needLogin) {
+                view.append("\n" + getString(R.string.home_need_relogin))
+            }
+            val dotColor = when {
+                state.needLogin -> R.color.w_danger
+                state.error != null -> R.color.w_warning
+                else -> R.color.w_success
+            }
+            gatewayDot.backgroundTintList =
+                ContextCompat.getColorStateList(this@AddToHomeActivity, dotColor)
+        }
+    }
+}

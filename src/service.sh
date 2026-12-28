@@ -29,6 +29,26 @@ done
 WORK=$(ag2a_data_dir)
 mkdir -p "$WORK" "$WORK/debug" 2>/dev/null
 
+# ---------- 伴生小组件 App 开机补装 ----------
+# customize.sh 刷入时安装失败（管理器环境没有 pm / 安装被占用等）会留下
+# .widget_install_pending；这里等系统启动完成后再试一次，成功后清掉标记。
+retry_widget_install() {
+    _i=0
+    while [ "$_i" -lt 90 ]; do
+        [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
+        sleep 2 2>/dev/null || sleep 1
+        _i=$((_i + 1))
+    done
+    _wr=$(ag2a_widget_install 2>/dev/null)
+    case "$_wr" in
+        installed | up_to_date) rm -f "$WORK/.widget_install_pending" 2>/dev/null ;;
+    esac
+    echo "$(date '+%m-%d %H:%M') [widget] $_wr" >> "$WORK/run.log" 2>/dev/null
+}
+if [ -f "$WORK/.widget_install_pending" ]; then
+    ( retry_widget_install ) >/dev/null 2>&1 < /dev/null &
+fi
+
 # ---------- 运行体自愈 ----------
 # rt 缺失 / 没有版本戳 / 比模块旧（刷了新 zip 还没重启、或上次同步被打断）⇒ 整份重同步。
 # 正常情况下这里只是 2 次 stat + 1 次 cat，不做任何复制，开销可忽略。

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- iOS 风格设计 token（浅色）：石墨文字 + 珍珠白渐变 + 系统蓝/绿点缀 -->
+<resources>
+    <color name="w_page">#F3F5FA</color>
+    <color name="w_card">#FFFFFF</color>
+    <color name="w_block">#ECF0F6</color>
+    <color name="w_glass">#B8FFFFFF</color>
+    <color name="w_glass_strong">#E6FFFFFF</color>
+    <color name="w_inset">#0F000000</color>
+    <color name="w_ring_track">#14000000</color>
+
+    <!-- Widget 渐变背景 -->
+    <color name="w_bg_top">#FFFFFF</color>
+    <color name="w_bg_bottom">#E9EEF7</color>
+    <color name="w_bg_glow_a">#2E5E5CE6</color>
+    <color name="w_bg_glow_b">#26FF9F0A</color>
+    <color name="w_bg_scrim">#00000000</color>
+    <color name="w_bg_edge">#1A0F172A</color>
+
+    <color name="w_text">#101318</color>
+    <color name="w_text_secondary">#5F6675</color>
+    <color name="w_text_tertiary">#8D95A5</color>
+    <color name="w_divider">#14000000</color>
+
+    <color name="w_primary">#0A7AFF</color>
+    <color name="w_on_primary">#FFFFFF</color>
+    <color name="w_primary_soft">#170A7AFF</color>
+    <color name="w_segment_active">#FFFFFF</color>
+    <color name="w_segment_active_text">#101318</color>
+
+    <color name="w_success">#248A3D</color>
+    <color name="w_warning">#C77700</color>
+    <color name="w_danger">#D92D20</color>
+
+    <color name="w_chart_1">#0A84FF</color>
+    <color name="w_chart_2">#FF9F0A</color>
+    <color name="w_chart_3">#30D158</color>
+    <color name="w_chart_4">#BF5AF2</color>
+    <color name="w_chart_5">#FF375F</color>
+    <color name="w_chart_other">#94A3B8</color>
+
+    <!-- 月度日历热力图 5 档顺序色阶（0 = 无用量） -->
+    <color name="w_heat_0">#E7EDF5</color>
+    <color name="w_heat_1">#C9E4FF</color>
+    <color name="w_heat_2">#8FC6FF</color>
+    <color name="w_heat_3">#4E9EF5</color>
+    <color name="w_heat_4">#1E6FD9</color>
+    <color name="w_heat_5">#0A4FA8</color>
+
+    <!-- App 玻璃风格 token（浅色） -->
+    <color name="app_aurora_top">#F1F6FF</color>
+    <color name="app_aurora_bottom">#F7F0FB</color>
+    <color name="app_glow_1">#4D78B4FF</color>
+    <color name="app_glow_2">#40FFD59A</color>
+    <color name="app_glow_3">#33C58CFF</color>
+    <color name="app_glass_top">#F2FFFFFF</color>
+    <color name="app_glass_bottom">#CCFFFFFF</color>
+    <color name="app_glass_stroke">#D9FFFFFF</color>
+    <color name="app_inset_fill">#80FFFFFF</color>
+    <color name="app_inset_stroke">#99FFFFFF</color>
+    <color name="app_input_fill">#B3FFFFFF</color>
+    <color name="app_input_stroke">#CCFFFFFF</color>
+    <color name="app_ripple">#1F0A7AFF</color>
+    <color name="app_chip_normal">#99FFFFFF</color>
+    <color name="app_chip_stroke">#CCFFFFFF</color>
+    <color name="app_style_selected_stroke">#0A7AFF</color>
+
+    <!-- 透明磨砂液态玻璃：乳白磨砂雾面 + 细灰边 + 顶部微高光 -->
+    <color name="lg_frost_top">#4DFFFFFF</color>
+    <color name="lg_frost_mid">#38FFFFFF</color>
+    <color name="lg_frost_bottom">#26FFFFFF</color>
+    <color name="lg_border">#29000000</color>
+    <color name="lg_top_line">#66FFFFFF</color>
+</resources>

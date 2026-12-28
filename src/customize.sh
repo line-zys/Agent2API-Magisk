@@ -53,7 +53,7 @@ for _f in lib/libc.so.6 lib/libm.so.6 lib/libgcc_s.so.1 lib/libpthread.so.0 lib/
 done
 [ -f "$MODPATH/module.prop" ] && set_perm "$MODPATH/module.prop" 0 0 0644
 [ -f "$MODPATH/lib.sh" ] && set_perm "$MODPATH/lib.sh" 0 0 0644
-for _d in ui etc zoneinfo; do
+for _d in ui etc zoneinfo app; do
     [ -d "$MODPATH/$_d" ] && set_perm_recursive "$MODPATH/$_d" 0 0 0755 0644
 done
 
@@ -352,6 +352,25 @@ ui_print "  随时可改：su -c 'sh /data/adb/modules/ag2a/action.sh config'"
 ui_print "- 面板自带的「软件更新」已关（AGENT2API_SELF_UPDATE=0），改用模块的更新通道"
 ui_print "- 重启设备即自动运行；手动启停: sh /data/adb/modules/ag2a/service.sh start|stop"
 ui_print "- 卸载: 管理器点卸载（会连 $DATA_DIR 一起删干净；想留数据先 touch $DATA_DIR/keep）"
+ui_print " "
+
+# ---------- 伴生小组件 App：刷入即安装（失败写标记，service.sh 开机补装） ----------
+if [ -f "$MODPATH/app/Agent2API-Widget.apk" ]; then
+    ui_print "- 正在安装伴生小组件 App（$AG2A_WIDGET_PKG）…"
+    _wi=$(ag2a_widget_install 2>/dev/null)
+    case "$_wi" in
+        installed)
+            ui_print "- 小组件 App 已安装/更新"
+            rm -f "$DATA_DIR/.widget_install_pending" 2>/dev/null ;;
+        up_to_date)
+            ui_print "- 小组件 App 已是最新版本（versionCode $(ag2a_widget_bundled_ver)）"
+            rm -f "$DATA_DIR/.widget_install_pending" 2>/dev/null ;;
+        *)
+            ui_print "! 小组件 App 暂时未安装（${_wi:-unknown}）"
+            ui_print "  重启后会自动重试；也可手动安装：$MODPATH/app/Agent2API-Widget.apk"
+            : > "$DATA_DIR/.widget_install_pending" 2>/dev/null ;;
+    esac
+fi
 ui_print " "
 
 # ---------- 运行体同步 + 立即启动 ----------
