@@ -13,6 +13,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Ag2aWidget">
 
@@ -28,12 +29,15 @@
                 android:resource="@xml/stats_widget_info" />
         </receiver>
 
-        <!-- 首次配置 / 重新登录：端口 + 管理员账号 -->
+        <!-- 首次配置 / 重新登录 / 修改区间：端口 + 管理员账号 -->
         <activity
             android:name=".ConfigActivity"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/cfg_title"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 

@@ -6,26 +6,35 @@
 
     <string name="cfg_title">配置 Agent2API Widget</string>
     <string name="cfg_port_hint">网关端口（默认 3065，备选 52018）</string>
+    <string name="cfg_port_detected">已检测到本机网关（端口 %1$d）</string>
     <string name="cfg_user_hint">管理员用户名</string>
     <string name="cfg_pass_hint">管理员密码</string>
     <string name="cfg_key_hint">网关 API Key（可选·高级）</string>
+    <string name="cfg_range_label">统计区间</string>
     <string name="cfg_login">登录并保存</string>
-    <string name="cfg_logging">登录中…</string>
-    <string name="cfg_advanced">高级：网关 API Key（仅当统计接口需要时填写）</string>
+    <string name="cfg_use_saved">使用已保存登录，直接完成</string>
+    <string name="cfg_logging">正在登录…</string>
+    <string name="cfg_advanced">高级：网关 API Key（通常留空；仅当统计接口要求 API Key 时填写）</string>
     <string name="cfg_add_home">添加到桌面</string>
     <string name="cfg_port_invalid">端口需为 1024–65535 的数字</string>
     <string name="cfg_user_empty">请输入管理员用户名</string>
     <string name="cfg_pass_empty">请输入管理员密码</string>
     <string name="cfg_ok">登录成功，已注册自动刷新</string>
-    <string name="cfg_note">仅加密保存 refreshToken，不长期明文存储密码。验证码（ALTCHA）会自动求解。</string>
+    <string name="cfg_note">密码不落盘；登录后仅用 Android Keystore 加密保存 access/refresh 令牌。验证码（ALTCHA）会自动求解。</string>
 
-    <string name="home_title">添加到桌面</string>
+    <string name="home_title">Agent2API Widget</string>
+    <string name="home_subtitle">本机网关用量桌面小组件</string>
+    <string name="home_not_configured">当前状态：尚未配置</string>
+    <string name="home_config_status">当前配置：端口 %1$d · 账号 %2$s\n最近更新：%3$s</string>
+    <string name="home_need_relogin">登录已过期，请打开配置重新登录。</string>
     <string name="home_auto">尝试自动添加</string>
     <string name="home_manual_title">手动添加（HyperOS / MIUI 等）</string>
     <string name="home_manual">长按桌面空白处 → 添加小部件 / 原子组件 → 找到「Agent2API Widget」→ 拖到桌面。若自动添加被系统拦截，请用此方式。</string>
     <string name="home_pinned">已发送添加请求，请在弹窗中确认</string>
     <string name="home_unsupported">系统未响应自动添加，请按下方手动步骤操作</string>
     <string name="home_open_config">打开配置 / 重新登录</string>
+    <string name="home_refresh_now">立即刷新小组件</string>
+    <string name="home_refresh_queued">已触发刷新，稍后查看桌面小组件</string>
 
     <string name="w_title">Agent2API</string>
     <string name="w_refresh">刷新</string>
@@ -39,5 +48,14 @@
     <string name="w_unpriced">另有 %1$d 次未匹配定价</string>
     <string name="w_top_model">主力 %1$s</string>
     <string name="w_updated">%1$s 更新</string>
-    <string name="w_offline">连接失败 · 点击重试</string>
+    <string name="w_offline">连接失败</string>
+
+    <string-array name="range_labels">
+        <item>今天</item>
+        <item>昨天</item>
+        <item>近 7 天</item>
+        <item>近 30 天</item>
+        <item>本月</item>
+        <item>全部</item>
+    </string-array>
 </resources>

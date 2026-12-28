@@ -9,6 +9,7 @@ import com.linezys.ag2a.widget.data.PanelAuthManager
 import com.linezys.ag2a.widget.data.PanelLoginRequiredException
 import com.linezys.ag2a.widget.data.SecureStore
 import com.linezys.ag2a.widget.data.StatsRepository
+import com.linezys.ag2a.widget.data.WidgetState
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import java.io.IOException
 
@@ -26,38 +27,67 @@ class StatsRefreshWorker(
         val context = applicationContext
         RefreshScheduler.ensurePeriodic(context)
 
-        val baseUrl = WidgetStateStore.baseUrl(context)
-        val range = WidgetStateStore.range(context)
         val prev = WidgetStateStore.readState(context)
-
-        suspend fun publish(state: com.linezys.ag2a.widget.data.WidgetState) {
-            WidgetStateStore.writeState(context, state)
-            StatsWidget().updateAll(context)
+        if (!prev.configured) {
+            publish(context, WidgetState(configured = false))
+            return Result.success()
         }
 
-        publish(prev.copy(configured = true, loading = true, error = null))
+        val baseUrl = WidgetStateStore.baseUrl(context)
+        val range = WidgetStateStore.range(context)
+        val loadingState = prev.copy(configured = true, loading = true, error = null, needLogin = false)
+        publish(context, loadingState)
 
         return try {
-            val access = PanelAuthManager.obtainAccessToken(context, baseUrl)
-            if (access == null) {
-                publish(prev.copy(configured = true, loading = false, needLogin = true, error = null))
+            val initialAccess = PanelAuthManager.obtainAccessToken(context, forceRefresh = false)
+            if (initialAccess == null) {
+                publish(context, loadingState.copy(loading = false, needLogin = true, error = null))
                 return Result.success()
             }
             val gatewayKey = SecureStore.getGatewayKey(context)
-            val state = StatsRepository.summary(baseUrl, access, gatewayKey, range)
-            publish(state)
+            val state = try {
+                StatsRepository.summary(baseUrl, initialAccess, gatewayKey, range)
+            } catch (_: PanelLoginRequiredException) {
+                // access 可能刚好过期/被重置：强制续期后重试一次
+                val refreshedAccess = PanelAuthManager.obtainAccessToken(context, forceRefresh = true)
+                if (refreshedAccess == null) {
+                    publish(context, loadingState.copy(loading = false, needLogin = true, error = null))
+                    return Result.success()
+                }
+                try {
+                    StatsRepository.summary(baseUrl, refreshedAccess, gatewayKey, range)
+                } catch (_: PanelLoginRequiredException) {
+                    // 刚续期仍被拒：清会话并引导重登
+                    PanelAuthManager.logout(context)
+                    publish(context, loadingState.copy(loading = false, needLogin = true, error = null))
+                    return Result.success()
+                }
+            }
+            publish(context, state)
             Result.success()
         } catch (_: PanelLoginRequiredException) {
-            publish(prev.copy(configured = true, loading = false, needLogin = true, error = null))
+            publish(context, loadingState.copy(loading = false, needLogin = true, error = null))
             Result.success()
         } catch (e: Exception) {
             val msg = when (e) {
                 is ApiHttpException -> e.message ?: "HTTP ${e.code}"
                 else -> "连接失败：${e.message ?: e.javaClass.simpleName}"
             }
-            publish(prev.copy(configured = true, loading = false, error = msg))
+            publish(
+                context,
+                loadingState.copy(
+                    loading = false,
+                    error = msg.take(120),
+                    needLogin = prev.needLogin,
+                )
+            )
             // 网络瞬时错误允许 WorkManager 退避重试；其余错误已可见，按成功结束
             if (e is IOException) Result.retry() else Result.success()
         }
+    }
+
+    private suspend fun publish(context: Context, state: WidgetState) {
+        WidgetStateStore.writeState(context, state)
+        StatsWidget().updateAll(context)
     }
 }

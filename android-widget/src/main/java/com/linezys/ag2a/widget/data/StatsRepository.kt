@@ -9,27 +9,27 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-/** 面板会话失效（401 panel_login_required）→ 需重新登录。 */
+/** 面板会话失效（401 panel_login_required）→ 需重新登录 / 强制续期。 */
 class PanelLoginRequiredException(message: String) : Exception(message)
 
-/** 其它 HTTP 错误（含 401 invalid_api_key）。 */
+/** 其它 HTTP 错误（含管理接口 401/403 与 invalid_api_key）。 */
 class ApiHttpException(val code: Int, val type: String?, message: String) : Exception(message)
 
 data class AuthTokens(val access: String, val refresh: String, val expiresIn: Long)
 
 /**
- * 本机网关 HTTP 封装。
- * - envelope 兼容 {data:{…}} 与直出对象（unwrap）。
- * - 统计接口需面板会话：x-panel-token + Authorization: Bearer。
- * - x-api-key 为可选高级项（仅当服务端要求时附带）。
+ * 本机网关 HTTP 封装（字段口径对照上游 3.7.x server）。
+ * - envelope 兼容 {success:true,data:{…}} 与直出对象（unwrap）。
+ * - 管理/统计接口需面板会话：x-panel-token + Authorization: Bearer。
+ * - 登录/续期同时带 x-panel-auth-mode: body 与 ?auth-mode=body，令牌必进响应体。
  */
 object StatsRepository {
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -45,10 +45,17 @@ object StatsRepository {
                 JSONObject()
             }
             if (!resp.isSuccessful) {
-                val err = json.optJSONObject("error")
-                val type = err?.optString("type")?.takeIf { it.isNotBlank() }
-                    ?: err?.optString("code")?.takeIf { it.isNotBlank() }
-                val msg = err?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code}"
+                val rawError = json.opt("error")
+                val errObj = rawError as? JSONObject
+                val type = errObj?.optString("type")?.takeIf { it.isNotBlank() }
+                    ?: errObj?.optString("code")?.takeIf { it.isNotBlank() }
+                val msg = when {
+                    errObj != null -> errObj.optString("message").takeIf { it.isNotBlank() }
+                        ?: "HTTP ${resp.code}"
+                    rawError is String && rawError.isNotBlank() -> rawError
+                    else -> json.optString("message").takeIf { it.isNotBlank() }
+                        ?: "HTTP ${resp.code}"
+                }
                 if (resp.code == 401 && type == "panel_login_required") {
                     throw PanelLoginRequiredException(msg)
                 }
@@ -62,7 +69,7 @@ object StatsRepository {
         exec(Request.Builder().url("$baseUrl/api/panel/status").get().build())
     }
 
-    /** 返回 ALTCHA 挑战；无验证码或解析失败返回 null。 */
+    /** 返回 ALTCHA 挑战；无验证码或解析失败返回 null（直出 JSON，无 envelope）。 */
     suspend fun captcha(baseUrl: String): AltchaChallenge? = withContext(Dispatchers.IO) {
         val o = try {
             exec(Request.Builder().url("$baseUrl/api/panel/captcha").get().build())
@@ -105,24 +112,19 @@ object StatsRepository {
     }
 
     /**
-     * 续期。按“只持久化 refreshToken”约束，默认仅带 x-panel-refresh。
-     * 需确认：若服务端要求 x-panel-token，可传入 accessToken 一并附带。
-     * 鉴权失败返回 null（→ 引导重登）；网络异常向上抛出（→  transient 错误）。
+     * 续期：只带 x-panel-refresh（上游 rotate_session 认该头）。
+     * 鉴权被拒返回 null（→ 引导重登）；网络异常向上抛出（→ transient 错误）。
      */
-    suspend fun refresh(
-        baseUrl: String,
-        refreshToken: String,
-        accessToken: String? = null,
-    ): AuthTokens? = withContext(Dispatchers.IO) {
-        val b = Request.Builder()
-            .url("$baseUrl/api/panel/refresh")
+    suspend fun refresh(baseUrl: String, refreshToken: String): AuthTokens? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/panel/refresh?auth-mode=body")
             .post("{}".toRequestBody(JSON))
             .header("Accept", "application/json")
-            .header("x-panel-refresh", refreshToken)
             .header("x-panel-auth-mode", "body")
-        if (!accessToken.isNullOrBlank()) b.header("x-panel-token", accessToken)
+            .header("x-panel-refresh", refreshToken)
+            .build()
         try {
-            val o = exec(b.build())
+            val o = exec(req)
             val a = o.optString("accessToken")
             val r = o.optString("refreshToken")
             if (a.isBlank() || r.isBlank()) null else AuthTokens(a, r, o.optLong("expiresIn", 0L))
@@ -152,40 +154,76 @@ object StatsRepository {
 
     private fun parseSummary(baseUrl: String, range: String, o: JSONObject): WidgetState {
         val ov = o.optJSONObject("overview") ?: JSONObject()
-        val currency = o.optString("currency", "usd").ifBlank { "usd" }
-        var rate = o.optDouble("exchangeRate", 7.2)
-        o.optJSONObject("fx")?.optDouble("rate")?.takeIf { it > 0 }?.let { rate = it }
-        if (!(rate > 0)) rate = 7.2
 
-        val trend = mutableListOf<TrendPoint>()
+        val currency = o.optString("currency", "usd").trim().lowercase().ifBlank { "usd" }
+        var rate = o.optDouble("exchangeRate", Double.NaN)
+        if (!rate.isFinite() || rate <= 0.0) {
+            val fxRate = o.optJSONObject("fx")?.optDouble("rate", Double.NaN) ?: Double.NaN
+            if (fxRate.isFinite() && fxRate > 0.0) rate = fxRate
+        }
+        if (!rate.isFinite() || rate <= 0.0) rate = 7.2
+
+        val requests = ov.optLong("requests", 0L)
+        val successful = if (ov.has("successful")) ov.optLong("successful", 0L) else ov.optLong("success", 0L)
+        val tokens = if (ov.has("tokens")) ov.optLong("tokens", 0L) else ov.optLong("totalTokens", 0L)
+
+        val topModelObj = ov.optJSONObject("topModel")
+        val topModel = topModelObj?.optString("model")?.takeIf { it.isNotBlank() }
+        val topModelTokens = topModelObj?.optLong("tokens", 0L) ?: 0L
+        val topModelPct = topModelObj?.optDouble("percentage", 0.0) ?: 0.0
+
+        val daily = mutableListOf<TrendPoint>()
         o.optJSONArray("dailyTrend")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val d = arr.optJSONObject(i) ?: continue
                 val date = d.optString("date")
-                trend.add(
+                daily.add(
                     TrendPoint(
                         label = if (date.length >= 10) date.substring(5) else date,
-                        tokens = d.optLong("tokens", d.optLong("totalTokens")),
-                        requests = d.optLong("requests"),
+                        tokens = d.optLong("tokens", d.optLong("totalTokens", 0L)),
                     )
                 )
             }
         }
 
+        // 今日/昨日只有 1 个点，趋势图改取 heatmap 最近 14 天，避免单柱无意义
+        val trend: List<TrendPoint> = if (daily.size > 1) {
+            daily.takeLast(14)
+        } else {
+            val heat = mutableListOf<TrendPoint>()
+            o.optJSONArray("heatmap")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val d = arr.optJSONObject(i) ?: continue
+                    val date = d.optString("date")
+                    heat.add(
+                        TrendPoint(
+                            label = if (date.length >= 10) date.substring(5) else date,
+                            tokens = d.optLong("tokens", 0L),
+                        )
+                    )
+                }
+            }
+            heat.takeLast(14)
+        }
+
         val models = mutableListOf<RowStat>()
         o.optJSONArray("models")?.let { arr ->
-            for (i in 0 until minOf(arr.length(), 5)) {
+            for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i) ?: continue
+                val label = m.optString("label").ifBlank {
+                    m.optString("model").ifBlank { "未知模型" }
+                }
                 models.add(
                     RowStat(
-                        label = m.optString("label").ifBlank { m.optString("model", "未知模型") },
-                        tokens = m.optLong("totalTokens", m.optLong("tokens")),
-                        requests = m.optLong("requests"),
+                        label = label,
+                        tokens = if (m.has("totalTokens")) m.optLong("totalTokens", 0L) else m.optLong("tokens", 0L),
+                        requests = m.optLong("requests", 0L),
                         costUsd = m.optDouble("costUsd", 0.0),
                     )
                 )
             }
         }
+        models.sortWith(compareByDescending<RowStat> { it.tokens }.thenByDescending { it.requests })
 
         return WidgetState(
             configured = true,
@@ -194,30 +232,22 @@ object StatsRepository {
             needLogin = false,
             error = null,
             lastUpdated = System.currentTimeMillis(),
-            rangeLabel = rangeLabel(range),
-            requests = ov.optLong("requests"),
-            successful = ov.optLong("successful"),
-            tokens = ov.optLong("tokens"),
+            rangeKey = range,
+            rangeLabel = WidgetStateStore.rangeLabel(range),
+            requests = requests,
+            successful = successful,
+            tokens = tokens,
             costUsd = ov.optDouble("costUsd", 0.0),
-            unpricedRequests = ov.optLong("unpricedRequests"),
-            activeDays = ov.optInt("activeDays"),
-            streak = ov.optInt("streak"),
-            topModel = ov.optJSONObject("topModel")?.optString("model")?.takeIf { it.isNotBlank() },
+            unpricedRequests = ov.optLong("unpricedRequests", 0L),
+            activeDays = ov.optInt("activeDays", 0),
+            streak = ov.optInt("streak", 0),
+            topModel = topModel,
+            topModelTokens = topModelTokens,
+            topModelPercentage = topModelPct,
             currency = currency,
             exchangeRate = rate,
-            trend = trend.takeLast(14),
-            topModels = models,
+            trend = trend,
+            topModels = models.take(5),
         )
-    }
-
-    private fun rangeLabel(range: String): String = when (range) {
-        "today" -> "今天"
-        "yesterday" -> "昨天"
-        "7" -> "近 7 天"
-        "30" -> "近 30 天"
-        "month" -> "本月"
-        "all" -> "全部"
-        "custom" -> "自定义"
-        else -> range
     }
 }

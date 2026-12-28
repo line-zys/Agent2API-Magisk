@@ -2,6 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/w_page"
     android:fillViewport="true">
 
     <LinearLayout
@@ -18,12 +19,34 @@
             android:textSize="22sp"
             android:textStyle="bold" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/home_subtitle"
+            android:textColor="@color/w_text_secondary"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/configStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@color/w_card"
+            android:lineSpacingExtra="3dp"
+            android:padding="12dp"
+            android:text="@string/home_not_configured"
+            android:textColor="@color/w_text"
+            android:textSize="13sp" />
+
         <Button
             android:id="@+id/auto"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="@string/home_auto" />
+            android:backgroundTint="@color/w_primary"
+            android:text="@string/home_auto"
+            android:textColor="@color/w_on_primary" />
 
         <TextView
             android:id="@+id/status"
@@ -32,6 +55,24 @@
             android:layout_marginTop="12dp"
             android:textColor="@color/w_text_secondary"
             android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/openConfig"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:backgroundTint="@color/w_card"
+            android:text="@string/home_open_config"
+            android:textColor="@color/w_text" />
+
+        <Button
+            android:id="@+id/refreshNow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:backgroundTint="@color/w_card"
+            android:text="@string/home_refresh_now"
+            android:textColor="@color/w_text" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -50,12 +91,5 @@
             android:text="@string/home_manual"
             android:textColor="@color/w_text_secondary"
             android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/openConfig"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="@string/home_open_config" />
     </LinearLayout>
 </ScrollView>

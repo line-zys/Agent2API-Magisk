@@ -1,6 +1,8 @@
 package com.linezys.ag2a.widget.data
 
 import android.content.Context
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed class LoginResult {
     object Success : LoginResult()
@@ -9,11 +11,16 @@ sealed class LoginResult {
 
 /**
  * 面板鉴权编排。
- * 登录：先查 /api/panel/status；captchaEnabled=false 跳过验证码，
- *       否则 ALTCHA 自动求解（其它 provider 暂不支持，提示去面板关闭）。
- * 续期：只持久化 refreshToken，每次用其换取新 access（并滚动 refresh）。
+ *
+ * 登录：先查 /api/panel/status 决定是否需要 ALTCHA；成功后将
+ * accessToken / refreshToken / expiresIn 加密保存。
+ * 续期：优先使用未过期的缓存 access；过期前 60 秒或收到 401 时再用
+ * refreshToken 换取新双令牌并滚动保存。所有续期经同一把互斥锁串行化，
+ * 避免并发 worker 同时轮换 refresh 触发服务端重放检测。
  */
 object PanelAuthManager {
+    private const val EXPIRY_SKEW_MS = 60_000L
+    private val refreshMutex = Mutex()
 
     suspend fun login(
         context: Context,
@@ -30,7 +37,7 @@ object PanelAuthManager {
 
             var payload: String? = null
             if (captchaEnabled) {
-                if (provider != "altcha") {
+                if (!provider.equals("altcha", ignoreCase = true)) {
                     return LoginResult.Failure(
                         "当前验证码类型（$provider）不支持自动求解。请在面板关闭验证码，或改用 ALTCHA。"
                     )
@@ -41,9 +48,13 @@ object PanelAuthManager {
             }
 
             val tokens = StatsRepository.login(baseUrl, username, password, payload)
-            SecureStore.putRefreshToken(context, tokens.refresh)
-            SecureStore.putGatewayKey(context, gatewayKey?.takeIf { it.isNotBlank() })
-            WidgetStateStore.saveConfig(context, baseUrl, port, username)
+            SecureStore.putSession(
+                context = context,
+                accessToken = tokens.access,
+                refreshToken = tokens.refresh,
+                expiresInSeconds = tokens.expiresIn,
+            )
+            SecureStore.putGatewayKey(context, gatewayKey?.trim()?.takeIf { it.isNotEmpty() })
             LoginResult.Success
         } catch (e: PanelLoginRequiredException) {
             LoginResult.Failure("登录被拒绝：用户名或密码错误")
@@ -55,18 +66,41 @@ object PanelAuthManager {
     }
 
     /**
-     * 用持久化的 refreshToken 换取 access。
+     * 获取可用 access token。
      * 返回 null = 无凭据或续期被拒（→ 引导重登）；网络异常向上抛出（→ transient 错误）。
      */
-    suspend fun obtainAccessToken(context: Context, baseUrl: String): String? {
-        val rt = SecureStore.getRefreshToken(context) ?: return null
-        val tokens = StatsRepository.refresh(baseUrl, rt) ?: return null
-        // 滚动保存新的 refreshToken
-        SecureStore.putRefreshToken(context, tokens.refresh)
-        return tokens.access
+    suspend fun obtainAccessToken(
+        context: Context,
+        forceRefresh: Boolean = false,
+    ): String? = refreshMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = SecureStore.getAccessToken(context)
+            val expiry = SecureStore.getAccessExpiry(context)
+            if (!cached.isNullOrBlank() && expiry > now + EXPIRY_SKEW_MS) return@withLock cached
+        }
+        val refreshToken = SecureStore.getRefreshToken(context)
+        if (refreshToken.isNullOrBlank()) {
+            return@withLock null
+        }
+        val baseUrl = WidgetStateStore.baseUrl(context)
+        val tokens = StatsRepository.refresh(baseUrl, refreshToken)
+        if (tokens == null) {
+            // refresh 被拒（过期/重放/撤销）：清掉会话，让 UI 引导重新登录
+            SecureStore.clearSession(context)
+            return@withLock null
+        }
+        SecureStore.putSession(
+            context = context,
+            accessToken = tokens.access,
+            refreshToken = tokens.refresh,
+            expiresInSeconds = tokens.expiresIn,
+            nowMs = now,
+        )
+        tokens.access
     }
 
-    fun logout(context: Context) {
-        SecureStore.clearCredentials(context)
+    suspend fun logout(context: Context) {
+        SecureStore.clearSession(context)
     }
 }

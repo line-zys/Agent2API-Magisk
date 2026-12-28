@@ -3,25 +3,33 @@ package com.linezys.ag2a.widget
 import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.linezys.ag2a.widget.data.LoginResult
 import com.linezys.ag2a.widget.data.PanelAuthManager
+import com.linezys.ag2a.widget.data.SecureStore
+import com.linezys.ag2a.widget.data.StatsRepository
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 首次配置 / 重新登录：端口（预填 3065，支持 52018/自定义）+ 管理员账号。
- * 登录成功后仅加密保存 refreshToken，注册周期刷新（幂等 KEEP），并触发一次即时刷新。
- * 不长期明文存储密码。验证码（ALTCHA）由 PanelAuthManager 按需自动求解。
+ * 首次配置 / 重新登录 / 修改区间：端口（预填上次值或自动探测 3065/52018）、
+ * 管理员账号、可选网关 Key、统计区间。
+ * 登录成功后加密保存双令牌（AES-GCM Keystore），不保存明文密码；
+ * 注册周期刷新（幂等 KEEP）并触发一次即时刷新。
  */
 class ConfigActivity : ComponentActivity() {
 
     private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var spinnerReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,18 +39,70 @@ class ConfigActivity : ComponentActivity() {
             AppWidgetManager.EXTRA_APPWIDGET_ID,
             AppWidgetManager.INVALID_APPWIDGET_ID
         ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
-        setResult(RESULT_CANCELED, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+        if (intent?.action == AppWidgetManager.ACTION_APPWIDGET_CONFIGURE) {
+            setResult(RESULT_CANCELED, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+        }
 
         val portEt = findViewById<EditText>(R.id.port)
         val userEt = findViewById<EditText>(R.id.username)
         val passEt = findViewById<EditText>(R.id.password)
         val keyEt = findViewById<EditText>(R.id.gatewayKey)
+        val rangeSpinner = findViewById<Spinner>(R.id.range)
         val status = findViewById<TextView>(R.id.status)
         val loginBtn = findViewById<Button>(R.id.login)
+        val useSavedBtn = findViewById<Button>(R.id.useSaved)
+
+        val adapter = ArrayAdapter.createFromResource(
+            this,
+            R.array.range_labels,
+            android.R.layout.simple_spinner_item
+        )
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        rangeSpinner.adapter = adapter
 
         lifecycleScope.launch {
-            portEt.setText(WidgetStateStore.port(this@ConfigActivity).toString())
-            userEt.setText(WidgetStateStore.username(this@ConfigActivity))
+            val savedPort = WidgetStateStore.savedPort(this@ConfigActivity)
+            val savedUser = WidgetStateStore.username(this@ConfigActivity)
+            val savedRange = WidgetStateStore.range(this@ConfigActivity)
+            val savedKey = SecureStore.getGatewayKey(this@ConfigActivity)
+            val configured = WidgetStateStore.isConfigured(this@ConfigActivity)
+            val hasSession = SecureStore.getRefreshToken(this@ConfigActivity) != null
+
+            savedUser.takeIf { it.isNotBlank() }?.let { userEt.setText(it) }
+            savedKey?.takeIf { it.isNotBlank() }?.let { keyEt.setText(it) }
+            val rangeIndex = WidgetStateStore.RANGES.indexOf(savedRange).coerceAtLeast(0)
+            spinnerReady = true
+            rangeSpinner.setSelection(rangeIndex, false)
+            if (configured && hasSession && appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                useSavedBtn.visibility = View.VISIBLE
+            }
+
+            if (savedPort != null) {
+                portEt.setText(savedPort.toString())
+            } else {
+                portEt.setText(WidgetStateStore.DEFAULT_PORT.toString())
+                val detected = detectPort()
+                if (detected != null && !isFinishing) {
+                    portEt.setText(detected.toString())
+                    status.text = getString(R.string.cfg_port_detected, detected)
+                }
+            }
+        }
+
+        rangeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (!spinnerReady) return
+                val range = WidgetStateStore.RANGES.getOrElse(position) { WidgetStateStore.DEFAULT_RANGE }
+                lifecycleScope.launch {
+                    WidgetStateStore.setRange(this@ConfigActivity, range)
+                    if (WidgetStateStore.isConfigured(this@ConfigActivity)) {
+                        RefreshScheduler.ensurePeriodic(this@ConfigActivity)
+                        RefreshScheduler.requestImmediate(this@ConfigActivity)
+                    }
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
         loginBtn.setOnClickListener {
@@ -62,32 +122,66 @@ class ConfigActivity : ComponentActivity() {
                 return@setOnClickListener
             }
             val key = keyEt.text.toString().trim()
+            val range = WidgetStateStore.RANGES.getOrElse(rangeSpinner.selectedItemPosition) {
+                WidgetStateStore.DEFAULT_RANGE
+            }
 
             loginBtn.isEnabled = false
+            useSavedBtn.isEnabled = false
             status.text = getString(R.string.cfg_logging)
             lifecycleScope.launch {
                 when (val r = PanelAuthManager.login(this@ConfigActivity, port, user, pass, key)) {
                     is LoginResult.Success -> {
+                        WidgetStateStore.saveConfig(
+                            context = this@ConfigActivity,
+                            baseUrl = WidgetStateStore.baseUrlFor(port),
+                            port = port,
+                            username = user,
+                            range = range,
+                        )
                         RefreshScheduler.ensurePeriodic(this@ConfigActivity)
                         RefreshScheduler.requestImmediate(this@ConfigActivity)
                         status.text = getString(R.string.cfg_ok)
-                        setResult(
-                            RESULT_OK,
-                            Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                        )
-                        delay(600)
-                        finish()
+                        delay(450)
+                        finishWithOk()
                     }
                     is LoginResult.Failure -> {
                         status.text = r.message
                         loginBtn.isEnabled = true
+                        useSavedBtn.isEnabled = true
                     }
                 }
             }
         }
 
+        useSavedBtn.setOnClickListener {
+            RefreshScheduler.ensurePeriodic(this)
+            RefreshScheduler.requestImmediate(this)
+            finishWithOk()
+        }
+
         findViewById<Button>(R.id.addHome).setOnClickListener {
             startActivity(Intent(this, AddToHomeActivity::class.java))
         }
+    }
+
+    private fun finishWithOk() {
+        if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
+        }
+        finish()
+    }
+
+    /** 首次配置自动探测本机常见端口，先 3065 后 52018；均不可达返回 null。 */
+    private suspend fun detectPort(): Int? {
+        for (port in listOf(WidgetStateStore.DEFAULT_PORT, WidgetStateStore.ALT_PORT)) {
+            try {
+                StatsRepository.panelStatus(WidgetStateStore.baseUrlFor(port))
+                return port
+            } catch (_: Exception) {
+                // 继续尝试下一个
+            }
+        }
+        return null
     }
 }

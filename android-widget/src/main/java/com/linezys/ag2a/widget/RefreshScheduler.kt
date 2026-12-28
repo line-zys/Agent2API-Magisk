@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 刷新调度。
- * - 周期 15min 保底：unique KEEP（幂等），不加网络约束（本机回环不依赖外网）。
+ * - 周期 15min 保底：unique KEEP（幂等），本机回环不依赖外网，不加网络约束。
  * - 点击/手动即时刷新：OneTime expedited；配额耗尽自动 fallback 普通 OneTime；
  *   入队异常再兜底普通 OneTime —— 绝不静默失败。
  */
@@ -20,7 +20,6 @@ object RefreshScheduler {
     private const val PERIODIC = "ag2a_stats_periodic"
     private const val NOW = "ag2a_stats_now"
 
-    /** 幂等注册周期任务（首次登录成功后调用；KEEP 保证不重复）。 */
     fun ensurePeriodic(context: Context) {
         val request = PeriodicWorkRequestBuilder<StatsRefreshWorker>(15, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().build())
@@ -29,7 +28,6 @@ object RefreshScheduler {
             .enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
-    /** 即时刷新（expedited → 配额尽 fallback 普通；入队失败再兜底普通）。 */
     fun requestImmediate(context: Context) {
         val wm = WorkManager.getInstance(context)
         val expedited = OneTimeWorkRequestBuilder<StatsRefreshWorker>()

@@ -12,24 +12,28 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * 用 Android Keystore 的 AES-GCM 密钥加密敏感凭据。
- * 仅持久化 refreshToken（与可选网关 Key），不长期明文存密码。
  *
- * 重要：解密失败（密钥失效/数据损坏/Keystore 重置）时**清空对应密文并返回 null**，
- * 绝不向上抛异常 —— 调用方据此引导重新登录。
+ * 保存内容：refreshToken、accessToken + 过期时刻、可选网关 API Key。
+ * 不保存明文密码。解密失败（密钥失效/数据损坏/Keystore 重置）时清掉对应密文并返回 null，
+ * 绝不抛异常 —— 调用方据此引导重新登录。
  */
 object SecureStore {
     private const val KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "ag2a_widget_master"
     private const val PREFS = "ag2a_secure"
     private const val K_REFRESH = "refresh_token"
+    private const val K_ACCESS = "access_token"
+    private const val K_EXPIRY = "access_expiry"
     private const val K_GATEWAY = "gateway_key"
     private const val TRANSFORM = "AES/GCM/NoPadding"
     private const val IV_LEN = 12
     private const val TAG_BITS = 128
+    private const val DEFAULT_ACCESS_TTL_MS = 2 * 60 * 60 * 1000L
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    @Synchronized
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
@@ -47,6 +51,7 @@ object SecureStore {
         return gen.generateKey()
     }
 
+    @Synchronized
     private fun encrypt(plain: String): String {
         val cipher = Cipher.getInstance(TRANSFORM)
         cipher.init(Cipher.ENCRYPT_MODE, key())
@@ -59,6 +64,7 @@ object SecureStore {
     }
 
     /** 解密；任何异常都返回 null（不抛出）。 */
+    @Synchronized
     private fun decrypt(blob: String): String? {
         return try {
             val raw = Base64.decode(blob, Base64.NO_WRAP)
@@ -98,14 +104,48 @@ object SecureStore {
         return plain
     }
 
-    fun putRefreshToken(context: Context, token: String?) = put(context, K_REFRESH, token)
+    /** 保存会话双令牌与 access 过期时刻。 */
+    @Synchronized
+    fun putSession(
+        context: Context,
+        accessToken: String,
+        refreshToken: String,
+        expiresInSeconds: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        put(context, K_ACCESS, accessToken)
+        put(context, K_REFRESH, refreshToken)
+        val ttlMs = if (expiresInSeconds > 0) expiresInSeconds * 1000L else DEFAULT_ACCESS_TTL_MS
+        val p = prefs(context).edit()
+        p.putLong(K_EXPIRY, nowMs + ttlMs)
+        p.apply()
+    }
+
+    fun getAccessToken(context: Context): String? = get(context, K_ACCESS)
     fun getRefreshToken(context: Context): String? = get(context, K_REFRESH)
-    fun hasRefreshToken(context: Context): Boolean = prefs(context).contains(K_REFRESH)
+
+    fun getAccessExpiry(context: Context): Long = prefs(context).getLong(K_EXPIRY, 0L)
+
+    /** 只清令牌（access/refresh/过期时刻），保留网关 Key 等非会话配置。 */
+    @Synchronized
+    fun clearSession(context: Context) {
+        prefs(context).edit()
+            .remove(K_ACCESS)
+            .remove(K_REFRESH)
+            .remove(K_EXPIRY)
+            .apply()
+    }
 
     fun putGatewayKey(context: Context, key: String?) = put(context, K_GATEWAY, key)
     fun getGatewayKey(context: Context): String? = get(context, K_GATEWAY)
 
-    fun clearCredentials(context: Context) {
-        prefs(context).edit().remove(K_REFRESH).remove(K_GATEWAY).apply()
+    @Synchronized
+    fun clearAll(context: Context) {
+        prefs(context).edit()
+            .remove(K_ACCESS)
+            .remove(K_REFRESH)
+            .remove(K_EXPIRY)
+            .remove(K_GATEWAY)
+            .apply()
     }
 }

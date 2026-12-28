@@ -4,7 +4,7 @@ import android.util.Base64
 import org.json.JSONObject
 import java.security.MessageDigest
 
-/** ALTCHA 挑战（GET /api/panel/captcha）。 */
+/** ALTCHA 挑战（GET /api/panel/captcha，直出 JSON）。 */
 data class AltchaChallenge(
     val algorithm: String,
     val challenge: String,
@@ -14,22 +14,17 @@ data class AltchaChallenge(
 )
 
 /**
- * ALTCHA proof-of-work 求解器。
- * 算法与上游手机面板一致：找 n∈[0,maxnumber] 使 SHA-256(salt + n) == challenge，
- * payload = base64(JSON{algorithm,challenge,number,salt,signature})。
- *
- * 口径：captcha 默认开（模块 env CAPTCHA_ENABLED=0 未 export 进网关），
- * 可在面板关闭或修 service.sh export；PanelAuthManager 先查 /api/panel/status，
- * captchaEnabled=false 时跳过本求解器。
+ * ALTCHA proof-of-work 求解器（与上游 ui-shared/altcha.ts 同口径）：
+ * 找 n ∈ [0, maxnumber] 使 hex(SHA-256(salt + n)) == challenge，
+ * payload = base64(JSON{algorithm, challenge, number, salt, signature})。
  */
 object AltchaSolver {
     fun solve(c: AltchaChallenge): String {
         val md = MessageDigest.getInstance("SHA-256")
-        val target = c.challenge.lowercase()
-        val upper = c.maxnumber.coerceIn(0, 1_000_000)
+        val target = c.challenge.trim().lowercase()
+        val upper = c.maxnumber.coerceIn(0, 5_000_000)
         for (n in 0..upper) {
-            md.reset()
-            val digest = md.digest((c.salt + n).toByteArray(Charsets.UTF_8))
+            val digest = md.digest((c.salt + n.toString()).toByteArray(Charsets.UTF_8))
             if (toHex(digest) == target) {
                 val payload = JSONObject()
                     .put("algorithm", c.algorithm)
@@ -47,11 +42,12 @@ object AltchaSolver {
     }
 
     private fun toHex(bytes: ByteArray): String {
+        val table = "0123456789abcdef"
         val sb = StringBuilder(bytes.size * 2)
         for (b in bytes) {
             val v = b.toInt() and 0xFF
-            sb.append("0123456789abcdef"[v ushr 4])
-            sb.append("0123456789abcdef"[v and 0x0F])
+            sb.append(table[v ushr 4])
+            sb.append(table[v and 0x0F])
         }
         return sb.toString()
     }
