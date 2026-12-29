@@ -222,7 +222,10 @@ object WallpaperGlass {
             return Probe(false, "回退：取色（拿不到壁纸位图）", seed)
         }
         return try {
-            val frost = compute(drawable, bw, bh, radiusDp * (bw / bucketDp(wDp)))
+            // 底图最终被 FillBounds 拉到**真实**组件尺寸，所以圆角要按真实 dp 反算：
+            // 想让显示出来的圆角是 radiusDp，位图里就得画 radiusDp * bw / wDp。
+            // 用栅格化后的 gw 反算会让显示圆角随栅格误差放大，和光学边缘对不齐。
+            val frost = compute(drawable, bw, bh, radiusDp * (bw / wDp.coerceAtLeast(1f)))
             if (key != null) {
                 cache.put(key, frost)
                 failed.remove(key)
