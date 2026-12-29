@@ -376,32 +376,59 @@ check_once() {
     # 互斥：`updater.sh now` 和 daemon 的 tick 可能同时跑，而下面的临时文件都是固定名
     # （.rel.json / .rel1.json / .dl.tgz / .staged），互相 rm/截断会解析出空结果。
     _lk="$WORK/.upd.lock"
-    # ⛔ 判据必须是「我这次 mkdir 成功了没有」，不是「锁目录存不存在」——
-    #    后者在锁被别人持有时同样为真，互斥完全失效：`updater.sh now` 与 daemon 的
-    #    tick 会同时读写 .rel.json / .dl.tgz / .staged 这组固定临时文件。
+    _lkf="$WORK/.upd.flock"
     _lk_mine=0
-    if mkdir "$_lk" 2>/dev/null; then
-        _lk_mine=1
-    else
-        # ⚠ 先 cat 再过滤：`< 文件 2>/dev/null` 里 `<` 先失败、重定向还没生效，
-        #   pid 文件不存在时 mksh 会往 stderr 打一行 cannot open（与 action.sh 同一条坑）。
-        _lp=$(cat "$_lk/pid" 2>/dev/null | tr -dc '0-9')
-        # pid 会被复用，必须校验 cmdline（与 watchdog / dnsd 同一套口径）
-        if [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null &&
-           grep -q 'updater\.sh' "/proc/$_lp/cmdline" 2>/dev/null; then
-            say "另一轮更新正在进行（pid $_lp），跳过"
+    _flock=$(command -v flock 2>/dev/null)
+    # ⛔ exec 重定向失败会直接终止非交互 shell，先确认锁文件能写再走这条路。
+    if [ -n "$_flock" ] && ! ( : >> "$_lkf" ) 2>/dev/null; then
+        _flock=""
+    fi
+    if [ -n "$_flock" ]; then
+        # 首选内核 advisory 锁：进程一死内核自动释放，根本不存在「残留锁」，
+        # 也就没有「判残留 → 删锁 → 重抢」这套动作自带的竞态。
+        # 锁文件常驻不删：unlink 会让后来者锁到新 inode，互斥直接失效。
+        exec 9>>"$_lkf"
+        if "$_flock" -n 9 2>/dev/null; then
+            _lk_mine=1
+            rm -f "$_lk" 2>/dev/null
+        else
+            exec 9>&-
+            say "另一轮更新正在进行，跳过"
             return 3
         fi
-        # 持有者已退出：清掉残留后重抢一次
-        rm -f "$_lk/pid" 2>/dev/null
-        rmdir "$_lk" 2>/dev/null
-        mkdir "$_lk" 2>/dev/null && _lk_mine=1
+    else
+        # 回退路径（设备没有 flock）：noclobber 原子创建 + 内容一次写入。
+        # 旧版用的是「锁目录 + 里面的 pid 文件」，升级后要先清掉。
+        if [ -d "$_lk" ]; then
+            rm -f "$_lk/pid" 2>/dev/null
+            rmdir "$_lk" 2>/dev/null
+        fi
+        if ( set -o noclobber; printf '%s\n' "$$" > "$_lk" ) 2>/dev/null; then
+            _lk_mine=1
+        else
+            _lp=$(cat "$_lk" 2>/dev/null | tr -dc '0-9')
+            # pid 会被复用，必须校验 cmdline（与 watchdog / dnsd 同一套口径）
+            if [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null &&
+               grep -q 'updater\.sh' "/proc/$_lp/cmdline" 2>/dev/null; then
+                say "另一轮更新正在进行（pid $_lp），跳过"
+                return 3
+            fi
+            # ⚠ 删之前再核一次：从读到删之间别人可能已经抢到并写了自己的 pid，
+            #   无条件 rm 会把活锁删掉，两个 check_once 同时跑。
+            _lp2=$(cat "$_lk" 2>/dev/null | tr -dc '0-9')
+            if [ "$_lp2" = "$_lp" ]; then
+                rm -f "$_lk" 2>/dev/null
+                ( set -o noclobber; printf '%s\n' "$$" > "$_lk" ) 2>/dev/null && _lk_mine=1
+            fi
+        fi
+        # 抢到也要回读确认锁里写的是自己：被别人删掉重建时立刻退让。
+        if [ "$_lk_mine" = "1" ]; then
+            _lp3=$(cat "$_lk" 2>/dev/null | tr -dc '0-9')
+            [ "$_lp3" = "$$" ] || _lk_mine=0
+        fi
     fi
     [ "$_lk_mine" = "1" ] || { say "另一轮更新正在进行，跳过"; return 3; }
-    printf '%s\n' "$$" > "$_lk/pid" 2>/dev/null
-    # ⛔ 必须先删 pid 再 rmdir：目录里有文件时 rmdir 永远 ENOTEMPTY，
-    #    锁会永久残留，之后每一轮都判「另一轮正在进行」。
-    trap 'rm -f "$_lk/pid" 2>/dev/null; rmdir "$_lk" 2>/dev/null' EXIT INT TERM HUP
+    trap 'rm -f "$_lk" 2>/dev/null; exec 9>&- 2>/dev/null' EXIT INT TERM HUP
 
     ag2a_rotate "$LOG" 262144
 

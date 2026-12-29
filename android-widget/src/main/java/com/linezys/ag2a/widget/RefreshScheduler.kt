@@ -21,6 +21,19 @@ import java.util.concurrent.TimeUnit
 object RefreshScheduler {
     private const val PERIODIC = "ag2a_stats_periodic"
     private const val NOW = "ag2a_stats_now"
+    private const val SWEEP = "ag2a_stale_sweep"
+
+    /** 交互写了乐观 loading 后延时兜底扫一次，防止 Worker 被杀后永久转圈。 */
+    fun scheduleStaleSweep(context: Context) {
+        runCatching {
+            val request = OneTimeWorkRequestBuilder<StatsRefreshWorker>()
+                .setInitialDelay(95, TimeUnit.SECONDS)
+                .setInputData(workDataOf(StatsRefreshWorker.KEY_SWEEP_ONLY to true))
+                .build()
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork(SWEEP, ExistingWorkPolicy.REPLACE, request)
+        }
+    }
 
     fun ensurePeriodic(context: Context) {
         val request = PeriodicWorkRequestBuilder<StatsRefreshWorker>(15, TimeUnit.MINUTES)
@@ -60,5 +73,6 @@ object RefreshScheduler {
         val wm = WorkManager.getInstance(context)
         wm.cancelUniqueWork(PERIODIC)
         wm.cancelUniqueWork(NOW)
+        wm.cancelUniqueWork(SWEEP)
     }
 }

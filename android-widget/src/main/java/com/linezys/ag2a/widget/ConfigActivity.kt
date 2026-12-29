@@ -135,8 +135,10 @@ class ConfigActivity : ComponentActivity() {
                 }
                 // 玻璃能力探测：桌面上到底是「真壁纸模糊」还是回退到取色，
                 // 拿不到壁纸时（动态壁纸 / 厂商权限限制）要能一眼看出来。
-                WallpaperGlass.render(this@ConfigActivity, 200f, 200f, 24f)
-                val glass = WallpaperGlass.lastMode
+                // ⛔ 必须切 IO：probe 会解码壁纸 + 三趟模糊，放主线程会 ANR。
+                val glass = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    WallpaperGlass.probe(this@ConfigActivity, 200f, 200f, 24f).mode
+                }
                 status.text = if (status.text.isNullOrBlank()) glass else "${status.text} · $glass"
             } catch (e: CancellationException) {
                 throw e

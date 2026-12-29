@@ -33,10 +33,32 @@ class StylePreviewView @JvmOverloads constructor(
         val look: WidgetLook,
         val opacity: Int,
         val night: Boolean,
+        val blurred: Boolean,
+        val seed: Int?,
     )
 
     private var look: WidgetLook = WidgetLook.GRAPHITE
     private var opacity: Int = WidgetAppearance.DEFAULT_OPACITY
+
+    /**
+     * 预览必须反映**本机实际**能达到的效果：授权成功且能取到壁纸时才是低覆盖 + 壁纸染色，
+     * 否则桌面走的是高覆盖中性回退。以前预览恒用默认参数，与桌面实物不一致。
+     */
+    var blurAvailable: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var glassSeed: Int? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     private var cachedBackdrop: Bitmap? = null
     private var cachedKey: BackdropKey? = null
 
@@ -82,7 +104,7 @@ class StylePreviewView @JvmOverloads constructor(
         val wDp = w / density
         val hDp = h / density
         val appearance = WidgetAppearance(look, WidgetAppearance.clampOpacity(opacity))
-        val palette = WidgetPalettes.of(context, appearance)
+        val palette = WidgetPalettes.of(context, appearance, blurAvailable, glassSeed)
         val radiusDp = (min(wDp, hDp) * 0.18f).coerceIn(8f, 18f)
         val radiusPx = radiusDp * density
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -133,7 +155,7 @@ class StylePreviewView @JvmOverloads constructor(
         }
         canvas.restore()
 
-        val key = BackdropKey(width, height, look, opacity, night)
+        val key = BackdropKey(width, height, look, opacity, night, blurAvailable, glassSeed)
         val backdrop = if (cachedKey == key && cachedBackdrop != null) {
             cachedBackdrop!!
         } else {

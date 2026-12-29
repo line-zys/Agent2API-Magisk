@@ -102,7 +102,9 @@ AG2A_RESOLV_OK=0
 if ag2a_resolv_env; then
     AG2A_RESOLV_OK=1
 else
-    echo "$(date '+%m-%d %H:%M') [dns] resolv.conf 副本写入失败，退回本地 dnsproxy" >> "$WORK/run.log" 2>/dev/null
+    # ⚠ 别写「退回 dnsproxy」：dnsd 是无条件启动的，这里并没有条件分支，
+    #   写成退化动作会误导排障。真实情况只是副本没写成功。
+    echo "$(date '+%m-%d %H:%M') [dns] resolv.conf 副本写入失败（不影响解析，本地 dnsstub 照常提供 53 应答）" >> "$WORK/run.log" 2>/dev/null
 fi
 export AG2A_RESOLV_OK
 

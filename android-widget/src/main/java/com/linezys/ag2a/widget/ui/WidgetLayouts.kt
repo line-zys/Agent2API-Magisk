@@ -26,9 +26,11 @@ import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ColumnScope
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -124,7 +126,9 @@ fun WidgetContent(
     CompositionLocalProvider(LocalWidgetPalette provides palette) {
         Box(modifier = rootModifier) {
         if (liquid) {
-            // 层序：壁纸模糊底 → 玻璃染色 → 雾面颗粒 → 光学边缘
+            // 层序：壁纸模糊底 → 玻璃染色 → 雾面颗粒。
+            // 光学边缘（外暗线 / 内亮线 / 镜面带）已整套去掉：在壁纸上它更像一圈贴纸描边，
+            // 而不是玻璃本身的厚度，用户明确不要。现在只留透明磨砂本体。
             if (blurredBackdrop != null) {
                 Image(
                     provider = ImageProvider(blurredBackdrop),
@@ -142,11 +146,6 @@ fun WidgetContent(
                 modifier = GlanceModifier
                     .fillMaxSize()
                     .background(ImageProvider(R.drawable.liquid_glass_gloss))
-            ) {}
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxSize()
-                    .background(ImageProvider(R.drawable.liquid_glass_edge))
             ) {}
         } else if (backdrop != null) {
             Image(
@@ -1406,7 +1405,7 @@ private fun FullBody(
     val statsH = if (contentH >= 330f) 46f else 44f
     val heatLabelH = 14f
     val heatLabelGap = 3f
-    val minHeatH = 57f
+    val minHeatH = 44f
 
     val tokenText = CostFormatter.compact(state.tokens)
     val heroBase = when {
@@ -1434,14 +1433,23 @@ private fun FullBody(
     val gapsBase = 4 + (if (showStats) 1 else 0)
     val avail = contentH - fixedBase - gap * gapsBase
     val heatBlockH = heatLabelH + heatLabelGap + minHeatH + gap
-    val showHeat = state.monthDays.isNotEmpty() && avail >= 88f + heatBlockH
+    // 分布面板保底 76dp（环图 + 两行模型足够），剩下的先给热力图。
+    val panelMinH = 76f
+    val showHeat = state.monthDays.isNotEmpty() && avail >= panelMinH + heatBlockH
     val heatH = if (showHeat) {
-        ((avail - 88f - heatBlockH) * 0.6f + minHeatH).coerceIn(minHeatH, 108f)
+        ((avail - panelMinH - heatBlockH) * 0.6f + minHeatH).coerceIn(minHeatH, 108f)
     } else {
         0f
     }
-    val panelH = (avail - (if (showHeat) heatH + heatLabelH + heatLabelGap + gap else 0f))
-        .coerceAtLeast(64f)
+    // 没有月度数据时保留折线趋势：不能因为引入热力图就把原有功能静默删掉
+    val trendH = if (contentH >= 400f) 40f else 32f
+    val showTrend = !showHeat && state.trend.size > 1 && avail >= panelMinH + trendH + gap
+    val heatBlock = if (showHeat) heatH + heatLabelH + heatLabelGap + gap else 0f
+    val trendBlock = if (showTrend) trendH + gap else 0f
+    // ⛔ panelH 只用来决定环图大小 / 模型行数，**不再当固定高度用**：
+    //    绝对高度预算一旦和宿主实际给的高度对不上，多出来的那截就是底部大片空白，
+    //    底栏还会被挤出去。面板改吃 weight，剩余高度全归它，底栏永远在最下面。
+    val panelH = (avail - heatBlock - trendBlock).coerceAtLeast(panelMinH)
 
     val panelPadH = if (contentW >= 300f) 14f else 10f
     val panelPadV = if (contentH >= 300f) 10f else 8f
@@ -1517,6 +1525,7 @@ private fun FullBody(
             padH = panelPadH,
             padV = panelPadV,
             rowFont = rowFont,
+            flex = true,
         )
 
         if (showStats) {
@@ -1536,6 +1545,37 @@ private fun FullBody(
                 heightDp = heatH,
                 showLabels = false,
             )
+        }
+        if (showTrend) {
+            Spacer(GlanceModifier.height(gap.dp))
+            Row(
+                modifier = GlanceModifier.fillMaxWidth().height(trendH.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = GlanceModifier.width(84.dp)) {
+                    Text(
+                        "Token 趋势",
+                        style = TextStyle(
+                            color = palette.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                    )
+                    Spacer(GlanceModifier.height(1.dp))
+                    Text(
+                        "近 14 天",
+                        style = TextStyle(color = palette.textTertiary, fontSize = 10.sp),
+                        maxLines = 1,
+                    )
+                }
+                Spacer(GlanceModifier.width(8.dp))
+                SparklineView(
+                    points = state.trend,
+                    widthDp = (contentW - 92f).coerceAtLeast(60f),
+                    heightDp = trendH,
+                )
+            }
         }
 
         Spacer(GlanceModifier.height(gap.dp))
@@ -1565,7 +1605,9 @@ private fun FullBody(
 }
 
 @Composable
-private fun DistributionPanel(
+// ColumnScope 接收者：defaultWeight() 是 ColumnScope 的成员扩展，
+// 不在 Column 的作用域里根本解析不到（普通 @Composable 函数体里用会编译失败）。
+private fun ColumnScope.DistributionPanel(
     slices: List<UsageSlice>,
     donut: Bitmap?,
     widthDp: Float,
@@ -1573,12 +1615,13 @@ private fun DistributionPanel(
     padH: Float,
     padV: Float,
     rowFont: Int,
+    flex: Boolean = false,
 ) {
     val palette = LocalWidgetPalette.current
     val innerW = (widthDp - 2f * padH).coerceAtLeast(80f)
     val innerH = (heightDp - 2f * padV).coerceAtLeast(44f)
     val gap = if (innerW >= 280f) 14f else 10f
-    val donutSize = minOf(innerH, innerW * 0.38f, 132f).coerceAtLeast(44f)
+    val donutSize = minOf(innerH, innerW * 0.38f, 150f).coerceAtLeast(44f)
     val listW = (innerW - donutSize - gap).coerceAtLeast(56f)
     // 高度紧张时把标题行让给模型列表，4x4 也能看到 Top 3
     val showTitle = innerH >= 90f
@@ -1595,13 +1638,22 @@ private fun DistributionPanel(
     val maxRows = ((availH + rowGap.value) / (rowH + rowGap.value)).toInt().coerceIn(1, 5)
 
     GlassCard(
-        modifier = GlanceModifier.width(widthDp.dp).height(heightDp.dp),
+        // flex：高度交给 weight，宿主给多少吃多少，绝不把富余高度留在组件底部。
+        modifier = if (flex) {
+            GlanceModifier.fillMaxWidth().defaultWeight()
+        } else {
+            GlanceModifier.width(widthDp.dp).height(heightDp.dp)
+        },
         cornerDp = if (heightDp >= 110f) 22 else 18,
         padH = padH.dp,
         padV = padV.dp,
     ) {
         Row(
-            modifier = GlanceModifier.fillMaxWidth().height(innerH.dp),
+            modifier = if (flex) {
+                GlanceModifier.fillMaxWidth().fillMaxHeight()
+            } else {
+                GlanceModifier.fillMaxWidth().height(innerH.dp)
+            },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DonutBlock(slices, donut, donutSize)

@@ -51,6 +51,9 @@ object WidgetStateStore {
     /** 乐观 loading 的最长有效期：Worker 被系统杀掉时不至于让组件永久转圈。 */
     private const val LOADING_STALE_MS = 90_000L
 
+    /** 兜底扫描清掉过期 loading 时给的文案：必须可重试，不能让用户对着一屏 0 猜。 */
+    private const val STALE_ERROR = "刷新超时，点按组件重试"
+
     /** 与上游 /api/stats/summary 的 range 白名单一致（不含需要起止日期的 custom）。 */
     val RANGES = listOf("today", "yesterday", "7", "month", "all")
 
@@ -310,6 +313,77 @@ object WidgetStateStore {
 
     suspend fun removeRangeState(context: Context, range: String) {
         context.widgetDataStore.edit { it.remove(stateKey(normalizeRange(range))) }
+    }
+
+    /**
+     * 区间数据与月热力图**一次 edit 落盘**。
+     * 分两次写会出现「新区间数字 + 旧热力图」的中间态（DataStore 每次 edit 各自原子，
+     * 两次之间并不原子）。monthDays 为空时不动全局键。
+     */
+    suspend fun writeRangeStateWithMonth(context: Context, state: WidgetState) {
+        val range = normalizeRange(state.rangeKey)
+        val cleaned = state.copy(
+            rangeKey = range,
+            rangeLabel = rangeLabel(range),
+            loadingAt = if (state.loading) System.currentTimeMillis() else 0L,
+        )
+        val encodedMonth = if (state.monthDays.isEmpty()) null else encodeMonthDays(state.monthDays)
+        context.widgetDataStore.edit { prefs ->
+            prefs[stateKey(range)] = cleaned.toJson()
+            if (encodedMonth != null && prefs[KEY_MONTH_DAYS] != encodedMonth) {
+                prefs[KEY_MONTH_DAYS] = encodedMonth
+            }
+        }
+    }
+
+    /**
+     * 清掉过期的乐观 loading，返回是否有改动。
+     * ⛔ resolveState 里的时间判定只在 DataStore 有写入时重新求值，不会自触发；
+     *    Worker 被系统杀掉后必须有人主动扫一次，否则转圈会挂到下一次周期刷新。
+     */
+    suspend fun clearStaleLoading(context: Context): Boolean {
+        val now = System.currentTimeMillis()
+        val configured = isConfigured(context)
+        val active = if (configured) activeRanges(context) else emptyList()
+        var changed = false
+        context.widgetDataStore.edit { prefs ->
+            RANGES.forEach { range ->
+                val key = stateKey(range)
+                val raw = prefs[key]
+                if (raw == null) {
+                    // 已配置、桌面上确实摆着这个区间、却从没落过任何缓存：
+                    // resolveState 对 saved==null 一律判 loading，且没有 loadingAt 可过期，
+                    // 不在这里兜底就是永久转圈。
+                    if (configured && range in active) {
+                        prefs[key] = WidgetState(
+                            configured = true,
+                            baseUrl = prefs[KEY_BASE_URL] ?: baseUrlFor(prefs[KEY_PORT] ?: DEFAULT_PORT),
+                            rangeKey = range,
+                            rangeLabel = rangeLabel(range),
+                            error = STALE_ERROR,
+                        ).toJson()
+                        changed = true
+                    }
+                    return@forEach
+                }
+                val saved = WidgetState.fromJson(raw)
+                if (saved.loading &&
+                    (saved.loadingAt <= 0L || now - saved.loadingAt > LOADING_STALE_MS)
+                ) {
+                    // ⛔ 不能只清 loading：从未成功过的区间（lastUpdated==0）会掉进
+                    //    「全 0 面板」，用户会以为真的没用量的。必须留一条可重试的错误。
+                    //    已有旧数据的区间则静默回到旧数据 + 旧时间戳，不打扰。
+                    prefs[key] = saved.copy(
+                        loading = false,
+                        loadingAt = 0L,
+                        error = saved.error
+                            ?: STALE_ERROR.takeIf { saved.lastUpdated == 0L && !saved.needLogin },
+                    ).toJson()
+                    changed = true
+                }
+            }
+        }
+        return changed
     }
 
     suspend fun baseUrl(context: Context): String {

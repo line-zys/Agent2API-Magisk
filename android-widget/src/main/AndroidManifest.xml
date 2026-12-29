@@ -5,6 +5,18 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!--
+      读取壁纸位图做真磨砂模糊需要这两个权限之一。
+      ⛔ 必须在这里声明：对未声明的权限调 requestPermissions 会**直接返回拒绝且不弹窗**，
+         授权入口会表现为「点一下就被拒」，WallpaperManager.getDrawable 永远 SecurityException。
+      Android 13+ 用 READ_MEDIA_IMAGES，12 及以下用 READ_EXTERNAL_STORAGE。
+      仅用于读取当前壁纸，不访问用户相册内容。
+    -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+
+    <!--
       明文 HTTP 仅通过 network_security_config 对 127.0.0.1 / localhost 放开，
       绝不使用全局 android:usesCleartextTraffic="true"。
     -->
