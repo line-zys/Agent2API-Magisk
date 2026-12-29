@@ -26,6 +26,7 @@ import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
@@ -99,15 +100,22 @@ fun WidgetContent(
         WidgetStyle.FULL -> if (w < 300f || h < 280f) 12f else 15f
     }
     val radius = (min(w, h) * 0.18f).coerceIn(20f, 30f)
-    val palette = WidgetPalettes.of(context, appearance)
     val liquid = appearance.look == WidgetLook.LIQUID
-    // 透明液态玻璃走原生 drawable + 原生圆角背景：边缘在宿主分辨率下锐利，且不占大 Bitmap
+    // 液态玻璃：先取壁纸做真模糊底图（拿不到就回退到取色 + 高覆盖底色），
+    // 再用壁纸主色把玻璃染成壁纸的色调。边缘/高光仍走原生 drawable，保证锐利。
+    val wallpaperSeed = if (liquid) WallpaperGlass.seedColor(context) else null
+    val blurredBackdrop = if (liquid) WallpaperGlass.render(context, w, h, 24f) else null
+    val palette = WidgetPalettes.of(
+        context,
+        appearance,
+        blurred = blurredBackdrop != null,
+        seed = wallpaperSeed,
+    )
     val backdrop = if (liquid) null else WidgetBackdropRenderer.render(context, w, h, radius, palette)
     val compactPlaceholder = layout == WidgetStyle.MINI || min(w, h) < 150f
     val rootModifier = if (liquid) {
         GlanceModifier
             .fillMaxSize()
-            .background(ColorProvider(ComposeColor(palette.glassTint)))
             .cornerRadius(24.dp)
     } else {
         GlanceModifier.fillMaxSize()
@@ -116,10 +124,29 @@ fun WidgetContent(
     CompositionLocalProvider(LocalWidgetPalette provides palette) {
         Box(modifier = rootModifier) {
         if (liquid) {
+            // 层序：壁纸模糊底 → 玻璃染色 → 雾面颗粒 → 光学边缘
+            if (blurredBackdrop != null) {
+                Image(
+                    provider = ImageProvider(blurredBackdrop),
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = GlanceModifier.fillMaxSize(),
+                )
+            }
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxSize()
+                    .background(ColorProvider(ComposeColor(palette.glassTint)))
+            ) {}
             Box(
                 modifier = GlanceModifier
                     .fillMaxSize()
                     .background(ImageProvider(R.drawable.liquid_glass_gloss))
+            ) {}
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxSize()
+                    .background(ImageProvider(R.drawable.liquid_glass_edge))
             ) {}
         } else if (backdrop != null) {
             Image(
@@ -321,7 +348,14 @@ private fun RangeSegments(
                     .defaultWeight()
                     .height(innerH.dp)
                     .cornerRadius((innerH / 2f).dp)
-                if (selected) seg = seg.background(palette.segmentActive)
+                if (selected) {
+                    val activeBg = palette.segmentActiveDrawable
+                    seg = if (activeBg != null) {
+                        seg.background(ImageProvider(activeBg))
+                    } else {
+                        seg.background(palette.segmentActive)
+                    }
+                }
                 seg = seg.clickable(
                     onClick = actionRunCallback<SetRangeCallback>(
                         actionParametersOf(SetRangeCallback.KEY_RANGE to key)

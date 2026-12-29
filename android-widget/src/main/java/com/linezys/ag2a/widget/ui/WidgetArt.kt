@@ -81,15 +81,14 @@ object WidgetBackdropRenderer {
         val base = max(w, h)
 
         if (liquid) {
-            // 磨砂灰玻璃预览（小组件本体用原生 drawable 渲染，这里服务 App 内预览卡）
-            val lightGlass = ((palette.bgTop ushr 16) and 0xFF) > 128
-            // 乳白磨砂雾面（上浓下淡，透出壁纸但柔化细节）
+            // 与 liquid_glass_gloss.xml 同口径的极淡雾面：真正的磨砂由壁纸模糊承担，
+            // 预览卡这里叠厚白雾会让用户以为桌面上更「奶」，产生预期落差。
             paint.shader = LinearGradient(
                 0f, 0f, 0f, h,
                 intArrayOf(
-                    withAlpha(WHITE, (0.28f * o * 255f).roundToInt()),
-                    withAlpha(WHITE, (0.20f * o * 255f).roundToInt()),
                     withAlpha(WHITE, (0.14f * o * 255f).roundToInt()),
+                    withAlpha(WHITE, (0.09f * o * 255f).roundToInt()),
+                    withAlpha(WHITE, (0.06f * o * 255f).roundToInt()),
                 ),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP,
@@ -132,44 +131,68 @@ object WidgetBackdropRenderer {
         }
         canvas.restore()
 
-        // 4. 边缘：液态玻璃为渐变折射亮边 + 内侧倒角线 + 角部高光弧；石墨为细描边
+        // 4. 边缘：与 liquid_glass_edge.xml 同一套光学层，保证预览卡 ≈ 桌面实物
         if (liquid) {
-            // 预览用细灰边 + 顶部微高光（与原生 drawable 一致）
-            val lightGlass = ((palette.bgTop ushr 16) and 0xFF) > 128
-            val borderW = max(1.0f * scale, 0.9f)
-            val borderInset = borderW / 2f
-            val borderR = (radius - borderInset).coerceAtLeast(0f)
-            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val black = 0xFF000000.toInt()
+            val edgeW = max(1.0f * scale, 0.9f)
+            val half = edgeW / 2f
+            // 外暗线：把玻璃从背景上抬起来
+            val outer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = borderW
-                color = if (lightGlass) withAlpha(0xFF000000.toInt(), 0x2E)
-                else withAlpha(WHITE, 0x38)
+                strokeWidth = edgeW
+                color = withAlpha(black, 0x4D)
             }
             canvas.drawRoundRect(
-                RectF(borderInset, borderInset, w - borderInset, h - borderInset),
-                borderR, borderR, border,
+                RectF(half, half, w - half, h - half),
+                radius, radius, outer,
             )
-            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            // 内折射亮线：左上受光最强，右下衰减
+            val innerInset = edgeW * 1.5f
+            val innerR = (radius - innerInset).coerceAtLeast(0f)
+            val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
-                strokeWidth = max(1.0f * scale, 0.9f)
-            }
-            val lineLeft = radius * 0.95f
-            val lineRight = w - radius * 0.95f
-            if (lineRight > lineLeft + 8f * scale) {
-                val topY = borderInset + 1.2f * scale
-                linePaint.shader = LinearGradient(
-                    lineLeft, 0f, lineRight, 0f,
+                strokeWidth = max(1.2f * scale, 1.0f)
+                shader = LinearGradient(
+                    0f, 0f, w, h,
                     intArrayOf(
-                        withAlpha(WHITE, 0x00),
-                        withAlpha(WHITE, if (lightGlass) 0x66 else 0x4D),
-                        withAlpha(WHITE, 0x00),
+                        withAlpha(WHITE, 0xB3),
+                        withAlpha(WHITE, 0x59),
+                        withAlpha(WHITE, 0x1F),
                     ),
                     floatArrayOf(0f, 0.5f, 1f),
                     Shader.TileMode.CLAMP,
                 )
-                canvas.drawLine(lineLeft, topY, lineRight, topY, linePaint)
             }
+            canvas.drawRoundRect(
+                RectF(innerInset, innerInset, w - innerInset, h - innerInset),
+                innerR, innerR, inner,
+            )
+            // 顶部镜面带 / 左侧掠光 / 底部厚度：都要裁进圆角内
+            canvas.save()
+            canvas.clipPath(clip)
+            val bandH = 16f * scale
+            val bandInset = 16f * scale
+            paint.shader = LinearGradient(
+                0f, 2f * scale, 0f, 2f * scale + bandH,
+                withAlpha(WHITE, 0x59), withAlpha(WHITE, 0),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(bandInset, 2f * scale, w - bandInset, 2f * scale + bandH, paint)
+            val sheenW = 12f * scale
+            paint.shader = LinearGradient(
+                0f, 0f, sheenW, 0f,
+                withAlpha(WHITE, 0x2E), withAlpha(WHITE, 0),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, 22f * scale, sheenW, h - 22f * scale, paint)
+            val thickH = 18f * scale
+            paint.shader = LinearGradient(
+                0f, h, 0f, h - thickH,
+                withAlpha(black, 0x3D), withAlpha(black, 0),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, h - thickH, w, h, paint)
+            canvas.restore()
         } else {
             val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE

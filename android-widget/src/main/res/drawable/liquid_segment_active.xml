@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  液态玻璃下选中的区间胶囊。
+  原来是 92% 纯白实心，在深色玻璃上像个洞、比主数字还抢眼；
+  改成半透明白 + 一圈亮边，靠「边缘反光」表达选中，和整块玻璃同一套语言。
+  radius 给大值，GradientDrawable 会自动收敛到高度一半 ⇒ 任意高度都是胶囊。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="100dp" />
+    <gradient
+        android:angle="270"
+        android:startColor="@color/lg_seg_top"
+        android:endColor="@color/lg_seg_bottom"
+        android:type="linear" />
+    <stroke android:width="1dp" android:color="@color/lg_seg_stroke" />
+</shape>

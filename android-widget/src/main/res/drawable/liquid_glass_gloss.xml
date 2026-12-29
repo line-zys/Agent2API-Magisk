@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 透明磨砂液态玻璃：乳白磨砂雾面 + 细灰边 + 顶部微高光（原生 drawable，边缘锐利） -->
+<!--
+  液态玻璃的雾面与颗粒。边缘/高光已拆到 liquid_glass_edge.xml。
+  白雾刻意压得很淡：真正的「磨砂」由 WallpaperGlass 的壁纸模糊承担，
+  这里再叠厚白雾会把壁纸颜色洗掉，变成一坨灰。拿不到壁纸时由 glassTint 补覆盖率。
+-->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 1. 乳白磨砂雾面（透出壁纸但柔化细节） -->
+    <!-- 1. 极淡乳白雾面 -->
     <item>
         <shape android:shape="rectangle">
             <corners android:radius="24dp" />
@@ -20,36 +24,5 @@
             android:gravity="fill"
             android:src="@drawable/frost_grain"
             android:tileMode="repeat" />
-    </item>
-    <!-- 3. 1dp 细灰边 -->
-    <item
-        android:bottom="0.5dp"
-        android:left="0.5dp"
-        android:right="0.5dp"
-        android:top="0.5dp">
-        <shape android:shape="rectangle">
-            <corners android:radius="23.5dp" />
-            <solid android:color="@android:color/transparent" />
-            <stroke
-                android:width="1dp"
-                android:color="@color/lg_border" />
-        </shape>
-    </item>
-    <!-- 4. 顶部内侧微高光 -->
-    <item
-        android:gravity="top"
-        android:height="1dp"
-        android:left="24dp"
-        android:right="24dp"
-        android:top="1.2dp">
-        <shape android:shape="rectangle">
-            <corners android:radius="0.5dp" />
-            <gradient
-                android:angle="0"
-                android:centerColor="@color/lg_top_line"
-                android:endColor="@android:color/transparent"
-                android:startColor="@android:color/transparent"
-                android:type="linear" />
-        </shape>
     </item>
 </layer-list>

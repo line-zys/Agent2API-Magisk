@@ -9,6 +9,7 @@ import com.linezys.ag2a.widget.R
 import com.linezys.ag2a.widget.data.WidgetAppearance
 import com.linezys.ag2a.widget.data.WidgetLook
 import kotlin.math.roundToInt
+import kotlin.math.max
 
 /**
  * 单个小组件的渲染调色板：由全局外观（石墨玻璃 / 液态玻璃 + 不透明度）解析而来。
@@ -48,13 +49,25 @@ data class WidgetPalette(
     val heatRes: IntArray,
     /** 液态玻璃根背景色（透明玻璃底，原生圆角渲染保证锐利）。 */
     val glassTint: Int,
+    /** 液态玻璃选中区间胶囊用 drawable（半透明白 + 亮边）；石墨为 null 走纯色。 */
+    val segmentActiveDrawable: Int? = null,
 )
 
 /** 石墨玻璃 / 液态玻璃的调色板工厂。 */
 object WidgetPalettes {
-    fun of(context: Context, appearance: WidgetAppearance): WidgetPalette = when (appearance.look) {
+    /**
+     * @param blurred 壁纸模糊底图是否可用。可用时玻璃可以做得更透（模糊已经消除了
+     *   高频细节，文字不会再忽明忽暗）；不可用时必须提高覆盖率兜住可读性。
+     * @param seed 壁纸主色，用来把玻璃染成壁纸的色调，让玻璃「长在壁纸上」。
+     */
+    fun of(
+        context: Context,
+        appearance: WidgetAppearance,
+        blurred: Boolean = false,
+        seed: Int? = null,
+    ): WidgetPalette = when (appearance.look) {
         WidgetLook.GRAPHITE -> graphite(context, appearance)
-        WidgetLook.LIQUID -> liquid(context, appearance)
+        WidgetLook.LIQUID -> liquid(context, appearance, blurred, seed)
     }
 
     private fun graphite(context: Context, appearance: WidgetAppearance): WidgetPalette = WidgetPalette(
@@ -91,24 +104,59 @@ object WidgetPalettes {
         glassTint = context.getColor(R.color.w_bg_top),
     )
 
-    private fun liquid(context: Context, appearance: WidgetAppearance): WidgetPalette {
+    private fun liquid(
+        context: Context,
+        appearance: WidgetAppearance,
+        blurred: Boolean,
+        seed: Int?,
+    ): WidgetPalette {
         val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val o = appearance.normalized().liquidOpacity / 100f
-        return if (night) liquidDark(o) else liquidLight(o)
+        return if (night) liquidDark(o, blurred, seed) else liquidLight(o, blurred, seed)
     }
 
-    private fun liquidDark(o: Float): WidgetPalette {
+    /** 深色玻璃底：壁纸主色压到暗部后与中性深灰混合，避免永远是死板的 #2E3036。 */
+    private fun darkTintRgb(seed: Int?): IntArray {
+        val base = intArrayOf(46, 48, 54)
+        if (seed == null) return base
+        val r = (seed shr 16) and 0xFF
+        val g = (seed shr 8) and 0xFF
+        val b = seed and 0xFF
+        val k = 72f / max(1, max(r, max(g, b)))
+        return intArrayOf(
+            (base[0] * 0.45f + r * k * 0.55f).roundToInt().coerceIn(0, 255),
+            (base[1] * 0.45f + g * k * 0.55f).roundToInt().coerceIn(0, 255),
+            (base[2] * 0.45f + b * k * 0.55f).roundToInt().coerceIn(0, 255),
+        )
+    }
+
+    private fun lightTintRgb(seed: Int?): IntArray {
+        val base = intArrayOf(250, 250, 252)
+        if (seed == null) return base
+        val r = (seed shr 16) and 0xFF
+        val g = (seed shr 8) and 0xFF
+        val b = seed and 0xFF
+        return intArrayOf(
+            (base[0] * 0.84f + r * 0.16f).roundToInt().coerceIn(0, 255),
+            (base[1] * 0.84f + g * 0.16f).roundToInt().coerceIn(0, 255),
+            (base[2] * 0.84f + b * 0.16f).roundToInt().coerceIn(0, 255),
+        )
+    }
+
+    private fun liquidDark(o: Float, blurred: Boolean, seed: Int?): WidgetPalette {
         val text = argb(1f, 255, 255, 255)
         val text2 = argb(1f, 194, 194, 200)
         val text3 = argb(1f, 142, 142, 149)
         val accent = argb(1f, 90, 176, 255)
         val onPrimary = argb(1f, 8, 10, 14)
         val primarySoft = argb(0.22f, 90, 176, 255)
-        // 透明磨砂玻璃：低覆盖烟灰底 + 乳白磨砂雾面（drawable），壁纸清晰透出且细节柔化
-        val tintA = 0.12f + 0.28f * o
-        val glassA = 0.10f + 0.05f * o
-        val glassStrongA = 0.15f + 0.06f * o
+        // 有壁纸模糊时细节已被抹平，底色可以很淡；没有模糊就必须靠覆盖率兜可读性。
+        val tintA = if (blurred) 0.16f + 0.20f * o else 0.46f + 0.28f * o
+        // 内容区不再叠厚玻璃：三层同色半透明叠加会糊成一坨灰，改成极淡的分区暗示
+        val glassA = 0.07f + 0.03f * o
+        val glassStrongA = 0.10f + 0.04f * o
+        val tint = darkTintRgb(seed)
         return WidgetPalette(
             look = WidgetLook.LIQUID,
             opacity = o,
@@ -123,13 +171,14 @@ object WidgetPalettes {
             glass = fixed(argb(glassA, 255, 255, 255)),
             glassStrong = fixed(argb(glassStrongA, 255, 255, 255)),
             inset = fixed(argb(0.24f, 0, 0, 0)),
-            segmentActive = fixed(argb(0.92f, 255, 255, 255)),
-            segmentActiveText = fixed(argb(1f, 17, 17, 20)),
+            segmentActive = fixed(argb(0.30f, 255, 255, 255)),
+            segmentActiveText = fixed(text),
+            segmentActiveDrawable = R.drawable.liquid_segment_active,
             success = fixed(argb(1f, 48, 209, 88)),
             warning = fixed(argb(1f, 255, 214, 10)),
             danger = fixed(argb(1f, 255, 69, 58)),
-            bgTop = argb(tintA, 46, 48, 54),
-            bgBottom = argb(tintA, 46, 48, 54),
+            bgTop = argb(tintA, tint[0], tint[1], tint[2]),
+            bgBottom = argb(tintA, tint[0], tint[1], tint[2]),
             glowA = argb(0.10f * o, 255, 255, 255),
             glowB = argb(0.06f * o, 180, 200, 225),
             scrim = argb(0.16f, 0, 0, 0),
@@ -140,20 +189,22 @@ object WidgetPalettes {
             accentArgb = accent,
             heatArgb = LIQUID_HEAT_DARK.map { it.toInt() }.toIntArray(),
             heatRes = HEAT_RES,
-            glassTint = argb(tintA, 46, 48, 54),
+            glassTint = argb(tintA, tint[0], tint[1], tint[2]),
         )
     }
 
-    private fun liquidLight(o: Float): WidgetPalette {
+    private fun liquidLight(o: Float, blurred: Boolean, seed: Int?): WidgetPalette {
         val text = argb(1f, 17, 17, 20)
         val text2 = argb(1f, 85, 85, 92)
         val text3 = argb(1f, 138, 138, 146)
         val accent = argb(1f, 10, 122, 255)
         val onPrimary = argb(1f, 255, 255, 255)
         val primarySoft = argb(0.14f, 10, 122, 255)
-        val tintA = 0.14f + 0.26f * o
-        val glassA = 0.45f + 0.15f * o
-        val glassStrongA = 0.58f + 0.15f * o
+        // 浅色模式文字是近黑：无论壁纸多暗都必须保证底面够亮，覆盖率不能低
+        val tintA = if (blurred) 0.55f + 0.20f * o else 0.70f + 0.20f * o
+        val glassA = 0.30f + 0.10f * o
+        val glassStrongA = 0.40f + 0.10f * o
+        val tint = lightTintRgb(seed)
         return WidgetPalette(
             look = WidgetLook.LIQUID,
             opacity = o,
@@ -170,11 +221,12 @@ object WidgetPalettes {
             inset = fixed(argb(0.10f, 60, 60, 67)),
             segmentActive = fixed(argb(0.98f, 255, 255, 255)),
             segmentActiveText = fixed(argb(1f, 17, 17, 20)),
+            segmentActiveDrawable = R.drawable.liquid_segment_active,
             success = fixed(argb(1f, 36, 138, 61)),
             warning = fixed(argb(1f, 199, 119, 0)),
             danger = fixed(argb(1f, 217, 45, 32)),
-            bgTop = argb(tintA, 250, 250, 252),
-            bgBottom = argb(tintA, 250, 250, 252),
+            bgTop = argb(tintA, tint[0], tint[1], tint[2]),
+            bgBottom = argb(tintA, tint[0], tint[1], tint[2]),
             glowA = argb(0.20f * o, 255, 255, 255),
             glowB = argb(0.08f * o, 170, 200, 235),
             scrim = argb(0.12f, 248, 248, 250),
@@ -185,7 +237,7 @@ object WidgetPalettes {
             accentArgb = accent,
             heatArgb = LIQUID_HEAT_LIGHT.map { it.toInt() }.toIntArray(),
             heatRes = HEAT_RES,
-            glassTint = argb(tintA, 250, 250, 252),
+            glassTint = argb(tintA, tint[0], tint[1], tint[2]),
         )
     }
 

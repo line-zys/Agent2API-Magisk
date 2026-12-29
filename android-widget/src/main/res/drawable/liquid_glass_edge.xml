@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  液态玻璃的光学边缘（方案 A）：让组件看起来像一片有厚度的玻璃，而不是一张贴纸。
+  全部用原生 shape 叠加，边缘在宿主分辨率下锐利，不经过低分辨率 Bitmap。
+  层次：外暗线（脱离壁纸）→ 内折射亮线（左上强右下弱）→ 顶部镜面带 → 左侧掠光 → 底部厚度暗边。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 1. 外侧暗线：把玻璃从壁纸上「抬」起来 -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="24dp" />
+            <solid android:color="@android:color/transparent" />
+            <stroke android:width="1dp" android:color="@color/lg_edge_outer" />
+        </shape>
+    </item>
+
+    <!-- 2. 内侧折射亮线：左上方受光最强，右下衰减，模拟玻璃倒角 -->
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="23dp" />
+            <solid android:color="@android:color/transparent" />
+            <stroke android:width="1.2dp" android:color="@color/lg_edge_inner" />
+        </shape>
+    </item>
+
+    <!-- 3. 顶部镜面高光带（不是一条硬线，是有衰减的一片） -->
+    <item
+        android:gravity="top"
+        android:height="16dp"
+        android:left="16dp"
+        android:right="16dp"
+        android:top="2dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="8dp" />
+            <gradient
+                android:angle="270"
+                android:startColor="@color/lg_specular"
+                android:endColor="@android:color/transparent"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- 4. 左侧掠光：玻璃左缘比中间亮一点 -->
+    <item
+        android:gravity="left"
+        android:width="12dp"
+        android:top="22dp"
+        android:bottom="22dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="6dp" />
+            <gradient
+                android:angle="0"
+                android:startColor="@color/lg_sheen"
+                android:endColor="@android:color/transparent"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- 5. 底部厚度：玻璃下缘的内阴影，给出「这块玻璃有厚度」的暗示 -->
+    <item
+        android:gravity="bottom"
+        android:height="18dp">
+        <shape android:shape="rectangle">
+            <corners
+                android:bottomLeftRadius="24dp"
+                android:bottomRightRadius="24dp"
+                android:topLeftRadius="0dp"
+                android:topRightRadius="0dp" />
+            <gradient
+                android:angle="90"
+                android:startColor="@color/lg_thickness"
+                android:endColor="@android:color/transparent"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>

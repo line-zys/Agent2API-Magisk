@@ -17,6 +17,7 @@ import com.linezys.ag2a.widget.data.SecureStore
 import com.linezys.ag2a.widget.data.StatsRepository
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import com.linezys.ag2a.widget.ui.AppWindow
+import com.linezys.ag2a.widget.ui.WallpaperGlass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -132,6 +133,11 @@ class ConfigActivity : ComponentActivity() {
                         status.text = getString(R.string.cfg_port_detected, detected)
                     }
                 }
+                // 玻璃能力探测：桌面上到底是「真壁纸模糊」还是回退到取色，
+                // 拿不到壁纸时（动态壁纸 / 厂商权限限制）要能一眼看出来。
+                WallpaperGlass.render(this@ConfigActivity, 200f, 200f, 24f)
+                val glass = WallpaperGlass.lastMode
+                status.text = if (status.text.isNullOrBlank()) glass else "${status.text} · $glass"
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
