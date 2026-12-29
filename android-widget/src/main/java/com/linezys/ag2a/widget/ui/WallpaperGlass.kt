@@ -50,12 +50,17 @@ object WallpaperGlass {
     /** 缓存模糊后的像素（不含 Bitmap），按字节淘汰，上限 1.5MB。 */
     private class Frost(val pixels: IntArray, val w: Int, val h: Int)
 
-    private val cache = object : LruCache<String, Frost>(1_500_000) {
+    // 2.5MB ≈ 9 份 70k 像素底图：够覆盖多种组件尺寸，避免工作集超容量时
+    // 「算完→淘汰→重组又未命中」来回抖动
+    private val cache = object : LruCache<String, Frost>(2_500_000) {
         override fun sizeOf(key: String, value: Frost): Int = value.pixels.size * 4
     }
 
     /** 算过但失败的 key：避免每次重组都重新尝试解码壁纸造成风暴。 */
     private val failed: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
+
+    /** 正在算的 key：避免同一 key 在算完前被多次重组重复触发。 */
+    private val inFlight: MutableSet<String> = Collections.synchronizedSet(HashSet<String>())
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -138,16 +143,22 @@ object WallpaperGlass {
             return null
         }
         val id = wallpaperId(wm)
-        // id 取不到时不缓存：否则换壁纸后仍命中旧底图
-        val key = if (id >= 0) "$id:$bw:$bh:$radiusDp" else null
-        if (key != null) {
-            cache.get(key)?.let { return Bitmap.createBitmap(it.pixels, it.w, it.h, Bitmap.Config.ARGB_8888) }
-            if (failed.contains(key)) return null
-        }
+        // ⛔ id 取不到时**直接回退，绝不异步计算**：没有可缓存的 key，
+        //    异步算完会 updateAllWidgets → 重组 → 又未命中 → 再异步…… 变成无限重绘循环。
+        //    也不能用固定 key 缓存，否则换壁纸后永远命中旧底图。
+        if (id < 0) return null
+        val key = "$id:$bw:$bh:$radiusDp"
+        cache.get(key)?.let { return Bitmap.createBitmap(it.pixels, it.w, it.h, Bitmap.Config.ARGB_8888) }
+        if (failed.contains(key)) return null
+        if (!inFlight.add(key)) return null
         scope.launch {
-            val probe = probe(app, wDp, hDp, radiusDp)
-            if (probe.bitmap != null) {
-                runCatching { updateAllWidgets(app) }
+            try {
+                val probe = probe(app, wDp, hDp, radiusDp)
+                if (probe.bitmap != null) {
+                    runCatching { updateAllWidgets(app) }
+                }
+            } finally {
+                inFlight.remove(key)
             }
         }
         return null
@@ -207,11 +218,14 @@ object WallpaperGlass {
     fun invalidate() {
         cache.evictAll()
         failed.clear()
+        inFlight.clear()
         seedKey = Int.MIN_VALUE
         seedCached = null
     }
 
     private fun compute(d: Drawable, bw: Int, bh: Int, radiusPx: Float): Frost {
+        // failed 集合按壁纸/尺寸组合增长，换壁纸多次后需要有上限，别无限攒
+        if (failed.size > 64) failed.clear()
         val small = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(small)
