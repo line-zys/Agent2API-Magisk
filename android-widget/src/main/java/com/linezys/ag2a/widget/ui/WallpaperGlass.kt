@@ -70,12 +70,14 @@ object WallpaperGlass {
     @Volatile
     private var seedCache: Seed? = null
 
-    /** 重绘通知节流：同一 key 5 秒内只通知一次，硬性掐断「算完→淘汰→重绘→又未命中」的循环。 */
-    @Volatile
-    private var lastNotifyKey: String? = null
-
-    @Volatile
-    private var lastNotifyAt: Long = 0L
+    /**
+     * 重绘通知节流：**按 key** 记账，同一 key 5 秒内只通知一次。
+     * 单槽记账不够——多个尺寸轮流通知会互相把对方的槽冲掉，节流失效。
+     */
+    private val notifyAt: MutableMap<String, Long> =
+        Collections.synchronizedMap(object : LinkedHashMap<String, Long>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 32
+        })
 
     /**
      * 一次探测的结果，调用方自己持有，不依赖全局可变状态。
@@ -128,10 +130,19 @@ object WallpaperGlass {
         return color
     }
 
+    /** 尺寸栅格：把缓存 key 的基数压到个位数，避免工作集超过 LRU 容量后反复抖动。 */
+    private fun bucketDp(v: Float): Float =
+        (v.coerceAtLeast(1f) / 32f).roundToInt().coerceAtLeast(1) * 32f
+
     private fun targetSize(context: Context, wDp: Float, hDp: Float): Pair<Int, Int> {
         val density = context.resources.displayMetrics.density
-        var bw = (wDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
-        var bh = (hDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
+        // 尺寸按 32dp 栅格归一：底图是重度模糊 + FillBounds 拉伸，差几十 dp 看不出来，
+        // 但能把缓存 key 的基数压到个位数。否则桌面上摆十来个不同尺寸的组件时，
+        // 工作集会超过 LRU 容量，陷入「算完→淘汰→重绘→又未命中」的抖动。
+        val gw = bucketDp(wDp)
+        val gh = bucketDp(hDp)
+        var bw = (gw * density).roundToInt().coerceAtLeast(1)
+        var bh = (gh * density).roundToInt().coerceAtLeast(1)
         val area = bw.toFloat() * bh.toFloat()
         if (area > MAX_PIXELS) {
             val k = sqrt(MAX_PIXELS / area)
@@ -174,11 +185,11 @@ object WallpaperGlass {
     }
 
     /** 通知桌面重绘，同一 key 5 秒内只发一次（防缓存抖动变成重绘风暴）。 */
-    private fun notifyRedraw(context: Context, key: String) {
+    private suspend fun notifyRedraw(context: Context, key: String) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (key == lastNotifyKey && now - lastNotifyAt < 5_000L) return
-        lastNotifyKey = key
-        lastNotifyAt = now
+        val prev = notifyAt[key]
+        if (prev != null && now - prev < 5_000L) return
+        notifyAt[key] = now
         runCatching { updateAllWidgets(context) }
     }
 
@@ -211,7 +222,7 @@ object WallpaperGlass {
             return Probe(false, "回退：取色（拿不到壁纸位图）", seed)
         }
         return try {
-            val frost = compute(drawable, bw, bh, radiusDp * (bw / wDp.coerceAtLeast(1f)))
+            val frost = compute(drawable, bw, bh, radiusDp * (bw / bucketDp(wDp)))
             if (key != null) {
                 cache.put(key, frost)
                 failed.remove(key)
@@ -232,8 +243,7 @@ object WallpaperGlass {
         //   它误删「新一代」的同名 key，导致重复计算。旧壁纸 id 的 key 与新 id 不同，
         //   算完写回缓存也只是多一条会被 LRU 淘汰的旧条目，无害。
         seedCache = null
-        lastNotifyKey = null
-        lastNotifyAt = 0L
+        notifyAt.clear()
     }
 
     private fun compute(d: Drawable, bw: Int, bh: Int, radiusPx: Float): Frost {
