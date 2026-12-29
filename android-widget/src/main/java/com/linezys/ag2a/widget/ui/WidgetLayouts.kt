@@ -26,6 +26,7 @@ import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ColumnScope
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
@@ -1604,7 +1605,9 @@ private fun FullBody(
 }
 
 @Composable
-private fun DistributionPanel(
+// ColumnScope 接收者：defaultWeight() 是 ColumnScope 的成员扩展，
+// 不在 Column 的作用域里根本解析不到（普通 @Composable 函数体里用会编译失败）。
+private fun ColumnScope.DistributionPanel(
     slices: List<UsageSlice>,
     donut: Bitmap?,
     widthDp: Float,
