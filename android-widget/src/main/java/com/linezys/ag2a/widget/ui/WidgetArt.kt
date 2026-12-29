@@ -131,69 +131,10 @@ object WidgetBackdropRenderer {
         }
         canvas.restore()
 
-        // 4. 边缘：与 liquid_glass_edge.xml 同一套光学层，保证预览卡 ≈ 桌面实物
-        if (liquid) {
-            val black = 0xFF000000.toInt()
-            val edgeW = max(1.0f * scale, 0.9f)
-            val half = edgeW / 2f
-            // 外暗线：把玻璃从背景上抬起来
-            val outer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = edgeW
-                color = withAlpha(black, 0x4D)
-            }
-            canvas.drawRoundRect(
-                RectF(half, half, w - half, h - half),
-                radius, radius, outer,
-            )
-            // 内折射亮线：左上受光最强，右下衰减
-            val innerInset = edgeW * 1.5f
-            val innerR = (radius - innerInset).coerceAtLeast(0f)
-            val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = max(1.2f * scale, 1.0f)
-                shader = LinearGradient(
-                    0f, 0f, w, h,
-                    intArrayOf(
-                        withAlpha(WHITE, 0xB3),
-                        withAlpha(WHITE, 0x59),
-                        withAlpha(WHITE, 0x1F),
-                    ),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawRoundRect(
-                RectF(innerInset, innerInset, w - innerInset, h - innerInset),
-                innerR, innerR, inner,
-            )
-            // 顶部镜面带 / 左侧掠光 / 底部厚度：都要裁进圆角内
-            canvas.save()
-            canvas.clipPath(clip)
-            val bandH = 16f * scale
-            val bandInset = 16f * scale
-            paint.shader = LinearGradient(
-                0f, 2f * scale, 0f, 2f * scale + bandH,
-                withAlpha(WHITE, 0x59), withAlpha(WHITE, 0),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRect(bandInset, 2f * scale, w - bandInset, 2f * scale + bandH, paint)
-            val sheenW = 12f * scale
-            paint.shader = LinearGradient(
-                0f, 0f, sheenW, 0f,
-                withAlpha(WHITE, 0x2E), withAlpha(WHITE, 0),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRect(0f, 22f * scale, sheenW, h - 22f * scale, paint)
-            val thickH = 18f * scale
-            paint.shader = LinearGradient(
-                0f, h, 0f, h - thickH,
-                withAlpha(black, 0x3D), withAlpha(black, 0),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRect(0f, h - thickH, w, h, paint)
-            canvas.restore()
-        } else {
+        // 4. 液态玻璃不再画任何边缘：外暗线 / 内亮线 / 镜面带整套去掉，
+        //    与桌面实物（已移除 liquid_glass_edge 层）保持一致，只留透明磨砂本体。
+        //    石墨风格仍保留一圈极细描边，用来把卡片从背景上分离。
+        if (!liquid) {
             val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = max(1.2f, scale * 0.9f)

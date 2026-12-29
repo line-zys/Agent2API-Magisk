@@ -163,14 +163,14 @@ object WidgetPalettes {
         val accent = argb(1f, 90, 176, 255)
         val onPrimary = argb(1f, 8, 10, 14)
         val primarySoft = argb(0.22f, 90, 176, 255)
-        // 有壁纸模糊时细节已被抹平，底色可以很淡。
-        // ⛔ 没有模糊时覆盖率必须真的够高：原来拉满 100% 也只有 ~76%，
-        //    还剩 24% 的**锐利**壁纸穿上来 —— 那不是磨砂，是脏玻璃。
-        //    现在 100% → 95%，只留 5% 壁纸色调，配合颗粒才是磨砂亚克力。
-        val tintA = if (blurred) 0.16f + 0.20f * o else 0.40f + 0.55f * o
+        // 目标观感：透明磨砂玻璃，而不是一块灰板。
+        // 有壁纸模糊时细节已被抹平，底色可以非常淡，壁纸的颜色直接透上来。
+        // 没有模糊时仍要兜住可读性，但不再拉到近全不透明（原来 100% → 95%，
+        // 看起来就是一块实心灰亚克力）；现在最高 ~64%，配合颗粒做磨砂。
+        val tintA = if (blurred) 0.10f + 0.16f * o else 0.34f + 0.30f * o
         // 内容区不再叠厚玻璃：三层同色半透明叠加会糊成一坨灰，改成极淡的分区暗示
-        val glassA = 0.07f + 0.03f * o
-        val glassStrongA = 0.10f + 0.04f * o
+        val glassA = 0.06f + 0.03f * o
+        val glassStrongA = 0.09f + 0.04f * o
         val tint = darkTintRgb(seed)
         return WidgetPalette(
             look = WidgetLook.LIQUID,
@@ -215,10 +215,11 @@ object WidgetPalettes {
         val accent = argb(1f, 10, 122, 255)
         val onPrimary = argb(1f, 255, 255, 255)
         val primarySoft = argb(0.14f, 10, 122, 255)
-        // 浅色模式文字是近黑：无论壁纸多暗都必须保证底面够亮，覆盖率不能低
-        val tintA = if (blurred) 0.55f + 0.20f * o else 0.70f + 0.20f * o
-        val glassA = 0.30f + 0.10f * o
-        val glassStrongA = 0.40f + 0.10f * o
+        // 浅色模式文字是近黑：底面必须够亮，覆盖率不能像深色那样压得很低，
+        // 但同样整体下调一档，避免变成一张白纸贴在壁纸上。
+        val tintA = if (blurred) 0.42f + 0.20f * o else 0.58f + 0.20f * o
+        val glassA = 0.24f + 0.10f * o
+        val glassStrongA = 0.34f + 0.10f * o
         val tint = lightTintRgb(seed)
         return WidgetPalette(
             look = WidgetLook.LIQUID,

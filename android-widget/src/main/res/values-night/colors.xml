@@ -65,10 +65,8 @@
     <color name="app_chip_stroke">#2BFFFFFF</color>
     <color name="app_style_selected_stroke">#64D2FF</color>
 
-    <!-- 透明磨砂液态玻璃：乳白磨砂雾面 + 细灰边 + 顶部微高光 -->
-    <color name="lg_frost_top">#47FFFFFF</color>
-    <color name="lg_frost_mid">#33FFFFFF</color>
-    <color name="lg_frost_bottom">#24FFFFFF</color>
-    <color name="lg_border">#38FFFFFF</color>
-    <color name="lg_top_line">#4DFFFFFF</color>
+    <!-- 透明磨砂液态玻璃（深色）：雾面压得比日间还淡，让壁纸颜色透上来 -->
+    <color name="lg_frost_top">#28FFFFFF</color>
+    <color name="lg_frost_mid">#1CFFFFFF</color>
+    <color name="lg_frost_bottom">#12FFFFFF</color>
 </resources>
