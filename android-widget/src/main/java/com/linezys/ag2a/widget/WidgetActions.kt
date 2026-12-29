@@ -73,7 +73,9 @@ internal object WidgetInteraction {
         // 只在目标区间自己的状态上置 loading。
         // ⛔ 不要借用其它区间的数字占位后落盘：缓存 key 是目标区间，一旦本次刷新失败，
         //    就会永久留下「本月标签 + 今天数字」这种对不上的数据。
-        val optimistic = targetResolved.copy(loading = true, error = null)
+        // needLogin 也要清：否则 NeedLoginContent 分支优先级高于 loading，
+        // 用户点了刷新却看不到任何反馈（转圈根本不出现）。真的需要登录时 Worker 会写回来。
+        val optimistic = targetResolved.copy(loading = true, error = null, needLogin = false)
         if (newRange != null && validId) {
             WidgetStateStore.setWidgetRange(ctx, appWidgetId, requested)
         }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  API 31 以下专用的雾面层：只有圆角渐变，**不含颗粒 bitmap**。
+  Glance 1.1 在 API 31 以下不做 outline 裁切，layer-list 里的 <bitmap> 是直角铺满，
+  四角会露在圆角之外。老设备宁可少一层颗粒，也不能露直角。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="24dp" />
+            <gradient
+                android:angle="270"
+                android:centerColor="@color/lg_frost_mid"
+                android:centerY="0.5"
+                android:endColor="@color/lg_frost_bottom"
+                android:startColor="@color/lg_frost_top"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>

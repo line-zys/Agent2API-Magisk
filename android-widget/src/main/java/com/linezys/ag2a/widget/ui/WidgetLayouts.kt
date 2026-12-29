@@ -103,6 +103,8 @@ fun WidgetContent(
     }
     val radius = (min(w, h) * 0.18f).coerceIn(20f, 30f)
     val liquid = appearance.look == WidgetLook.LIQUID
+    // Glance 1.1 只有 API 31+ 才 setViewClipToOutline；以下版本 cornerRadius 是空操作。
+    val outlineClip = android.os.Build.VERSION.SDK_INT >= 31
     // 液态玻璃：先取壁纸做真模糊底图（拿不到就回退到取色 + 高覆盖底色），
     // 再用壁纸主色把玻璃染成壁纸的色调。边缘/高光仍走原生 drawable，保证锐利。
     val wallpaperSeed = if (liquid) WallpaperGlass.seedColor(context) else null
@@ -137,15 +139,34 @@ fun WidgetContent(
                     modifier = GlanceModifier.fillMaxSize(),
                 )
             }
+            // ⛔ API 31 以下 Glance 不做 outline 裁切：纯色背景会是直角矩形，
+            //    layer-list 里的颗粒 bitmap 也是直角铺满。以前靠光学边缘的圆角描边盖住，
+            //    边缘删掉后四角就露了。老设备改用圆角位图染色 + 无颗粒雾面。
+            if (outlineClip) {
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .background(ColorProvider(ComposeColor(palette.glassTint)))
+                ) {}
+            } else {
+                Image(
+                    provider = ImageProvider(
+                        GlassTintRenderer.render(context, w, h, 24f, palette.glassTint)
+                    ),
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = GlanceModifier.fillMaxSize(),
+                )
+            }
             Box(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .background(ColorProvider(ComposeColor(palette.glassTint)))
-            ) {}
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxSize()
-                    .background(ImageProvider(R.drawable.liquid_glass_gloss))
+                    .background(
+                        ImageProvider(
+                            if (outlineClip) R.drawable.liquid_glass_gloss
+                            else R.drawable.liquid_glass_frost
+                        )
+                    )
             ) {}
         } else if (backdrop != null) {
             Image(
@@ -1428,28 +1449,36 @@ private fun FullBody(
     // 空间预算：统计条 + 分布面板 + 月度热力图。
     // 热力图比折线更密、更实用，而且能把 4x4 拉高后多出来的高度吃掉 ——
     // 模型只有两三个时分布面板本身填不满，以前那多出来的一截就是大片空白。
-    val showStats = contentH >= 268f
-    val fixedBase = topbarH + heroH + segH + footerH + (if (showStats) statsH else 0f)
-    val gapsBase = 4 + (if (showStats) 1 else 0)
-    val avail = contentH - fixedBase - gap * gapsBase
-    val heatBlockH = heatLabelH + heatLabelGap + minHeatH + gap
-    // 分布面板保底 76dp（环图 + 两行模型足够），剩下的先给热力图。
+    // 分布面板保底 76dp（环图 + 两行模型足够）。
     val panelMinH = 76f
+    var showStats = contentH >= 268f
+    var avail = contentH - (topbarH + heroH + segH + footerH + (if (showStats) statsH else 0f)) -
+        gap * (4 + (if (showStats) 1 else 0))
+    // ⛔ 预算不够时先砍统计条，而不是把 panelH 抬到保底值：
+    //    抬高只会让内部按 76dp 排版、实际却只拿到 70dp，环图和模型行被裁。
+    if (showStats && avail < panelMinH) {
+        showStats = false
+        avail += statsH + gap
+    }
+    val heatBlockH = heatLabelH + heatLabelGap + minHeatH + gap
     val showHeat = state.monthDays.isNotEmpty() && avail >= panelMinH + heatBlockH
     val heatH = if (showHeat) {
         ((avail - panelMinH - heatBlockH) * 0.6f + minHeatH).coerceIn(minHeatH, 108f)
     } else {
         0f
     }
-    // 没有月度数据时保留折线趋势：不能因为引入热力图就把原有功能静默删掉
+    // 折线趋势不再与热力图互斥：只要还塞得下就一起显示。
+    // 以前 !showHeat 前置条件让「有当月数据」的组件永远看不到趋势。
     val trendH = if (contentH >= 400f) 40f else 32f
-    val showTrend = !showHeat && state.trend.size > 1 && avail >= panelMinH + trendH + gap
     val heatBlock = if (showHeat) heatH + heatLabelH + heatLabelGap + gap else 0f
+    val showTrend = state.trend.size > 1 && avail - heatBlock >= panelMinH + trendH + gap
     val trendBlock = if (showTrend) trendH + gap else 0f
     // ⛔ panelH 只用来决定环图大小 / 模型行数，**不再当固定高度用**：
     //    绝对高度预算一旦和宿主实际给的高度对不上，多出来的那截就是底部大片空白，
     //    底栏还会被挤出去。面板改吃 weight，剩余高度全归它，底栏永远在最下面。
-    val panelH = (avail - heatBlock - trendBlock).coerceAtLeast(panelMinH)
+    // 只在预算真的低于 48dp（极端矮）时才兜底，正常 FULL 尺寸下 panelH == 真实预算，
+    // 内部环图/行数不会高估。
+    val panelH = (avail - heatBlock - trendBlock).coerceAtLeast(48f)
 
     val panelPadH = if (contentW >= 300f) 14f else 10f
     val panelPadV = if (contentH >= 300f) 10f else 8f
@@ -1525,7 +1554,6 @@ private fun FullBody(
             padH = panelPadH,
             padV = panelPadV,
             rowFont = rowFont,
-            flex = true,
         )
 
         if (showStats) {
@@ -1615,7 +1643,6 @@ private fun ColumnScope.DistributionPanel(
     padH: Float,
     padV: Float,
     rowFont: Int,
-    flex: Boolean = false,
 ) {
     val palette = LocalWidgetPalette.current
     val innerW = (widthDp - 2f * padH).coerceAtLeast(80f)
@@ -1638,22 +1665,14 @@ private fun ColumnScope.DistributionPanel(
     val maxRows = ((availH + rowGap.value) / (rowH + rowGap.value)).toInt().coerceIn(1, 5)
 
     GlassCard(
-        // flex：高度交给 weight，宿主给多少吃多少，绝不把富余高度留在组件底部。
-        modifier = if (flex) {
-            GlanceModifier.fillMaxWidth().defaultWeight()
-        } else {
-            GlanceModifier.width(widthDp.dp).height(heightDp.dp)
-        },
+        // 高度交给 weight，宿主给多少吃多少，绝不把富余高度留在组件底部。
+        modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
         cornerDp = if (heightDp >= 110f) 22 else 18,
         padH = padH.dp,
         padV = padV.dp,
     ) {
         Row(
-            modifier = if (flex) {
-                GlanceModifier.fillMaxWidth().fillMaxHeight()
-            } else {
-                GlanceModifier.fillMaxWidth().height(innerH.dp)
-            },
+            modifier = GlanceModifier.fillMaxWidth().fillMaxHeight(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DonutBlock(slices, donut, donutSize)

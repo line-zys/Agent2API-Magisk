@@ -153,6 +153,38 @@ object WidgetBackdropRenderer {
 }
 
 /**
+ * 液态玻璃染色层（仅 API 31 以下使用）：一张纯色圆角位图。
+ *
+ * ⛔ 不能用 `background(ColorProvider)` + `cornerRadius`：Glance 1.1 在 API 31 以下
+ *    对 cornerRadius 只打一行日志、什么都不做（没有 clipToOutline），纯色背景会是
+ *    直角矩形，四角直接露在壁纸上。以前靠光学边缘的圆角描边盖住，边缘删掉后就露馅了。
+ * API 31+ 仍走原生 outline 裁切，边缘锐利且零分配。
+ */
+object GlassTintRenderer {
+    private const val MAX_PIXELS = 70_000f
+
+    fun render(context: Context, wDp: Float, hDp: Float, radiusDp: Float, argb: Int): Bitmap {
+        val density = context.resources.displayMetrics.density
+        var bw = (wDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
+        var bh = (hDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
+        val area = bw.toFloat() * bh.toFloat()
+        if (area > MAX_PIXELS) {
+            val k = sqrt(MAX_PIXELS / area)
+            bw = (bw * k).roundToInt().coerceAtLeast(1)
+            bh = (bh * k).roundToInt().coerceAtLeast(1)
+        }
+        val scale = bw / wDp.coerceAtLeast(1f)
+        val bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = argb }
+        val r = (radiusDp * scale).coerceAtLeast(0f)
+        Canvas(bitmap).drawRoundRect(
+            RectF(0f, 0f, bw.toFloat(), bh.toFloat()), r, r, paint,
+        )
+        return bitmap
+    }
+}
+
+/**
  * Token 趋势折线（近 14 天）：平滑 Catmull-Rom 曲线 + 渐变面积 + 柔光描边 + 末点圆点。
  * 颜色取自当前外观调色板（石墨 = 系统蓝，液态 = 冰蓝/亮蓝），与玻璃底板协调。
  */

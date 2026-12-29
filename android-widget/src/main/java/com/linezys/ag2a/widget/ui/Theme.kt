@@ -158,8 +158,10 @@ object WidgetPalettes {
 
     private fun liquidDark(o: Float, blurred: Boolean, seed: Int?): WidgetPalette {
         val text = argb(1f, 255, 255, 255)
-        val text2 = argb(1f, 194, 194, 200)
-        val text3 = argb(1f, 142, 142, 149)
+        // 底面变透之后，次要/三级文字必须自己提亮：原来 #C2C2C8 / #8E8E95 在
+        // 未模糊的亮壁纸上对比不足 3:1。透明度是用户要的，可读性靠文字和局部卡片补。
+        val text2 = argb(1f, 214, 214, 222)
+        val text3 = argb(1f, 178, 178, 188)
         val accent = argb(1f, 90, 176, 255)
         val onPrimary = argb(1f, 8, 10, 14)
         val primarySoft = argb(0.22f, 90, 176, 255)
@@ -169,8 +171,10 @@ object WidgetPalettes {
         // 看起来就是一块实心灰亚克力）；现在最高 ~64%，配合颗粒做磨砂。
         val tintA = if (blurred) 0.10f + 0.16f * o else 0.34f + 0.30f * o
         // 内容区不再叠厚玻璃：三层同色半透明叠加会糊成一坨灰，改成极淡的分区暗示
-        val glassA = 0.06f + 0.03f * o
-        val glassStrongA = 0.09f + 0.04f * o
+        // 内容卡片局部加一点覆盖：数字/模型名所在的区域比整块玻璃更实，
+        // 既保住整体透明感，又让文字有稳定的底。
+        val glassA = 0.10f + 0.05f * o
+        val glassStrongA = 0.14f + 0.06f * o
         val tint = darkTintRgb(seed)
         return WidgetPalette(
             look = WidgetLook.LIQUID,
@@ -196,7 +200,7 @@ object WidgetPalettes {
             bgBottom = argb(tintA, tint[0], tint[1], tint[2]),
             glowA = argb(0.10f * o, 255, 255, 255),
             glowB = argb(0.06f * o, 180, 200, 225),
-            scrim = argb(0.16f, 0, 0, 0),
+            scrim = argb(0.22f, 0, 0, 0),
             edge = argb(0.90f, 255, 255, 255),
             ringTrack = argb(0.16f, 255, 255, 255),
             textArgb = text,
@@ -210,16 +214,17 @@ object WidgetPalettes {
 
     private fun liquidLight(o: Float, blurred: Boolean, seed: Int?): WidgetPalette {
         val text = argb(1f, 17, 17, 20)
-        val text2 = argb(1f, 85, 85, 92)
-        val text3 = argb(1f, 138, 138, 146)
+        // 同理：浅色底面变透后，次要文字要压深才扛得住暗壁纸。
+        val text2 = argb(1f, 66, 66, 74)
+        val text3 = argb(1f, 106, 106, 116)
         val accent = argb(1f, 10, 122, 255)
         val onPrimary = argb(1f, 255, 255, 255)
         val primarySoft = argb(0.14f, 10, 122, 255)
         // 浅色模式文字是近黑：底面必须够亮，覆盖率不能像深色那样压得很低，
         // 但同样整体下调一档，避免变成一张白纸贴在壁纸上。
         val tintA = if (blurred) 0.42f + 0.20f * o else 0.58f + 0.20f * o
-        val glassA = 0.24f + 0.10f * o
-        val glassStrongA = 0.34f + 0.10f * o
+        val glassA = 0.30f + 0.12f * o
+        val glassStrongA = 0.40f + 0.12f * o
         val tint = lightTintRgb(seed)
         return WidgetPalette(
             look = WidgetLook.LIQUID,
@@ -245,7 +250,7 @@ object WidgetPalettes {
             bgBottom = argb(tintA, tint[0], tint[1], tint[2]),
             glowA = argb(0.20f * o, 255, 255, 255),
             glowB = argb(0.08f * o, 170, 200, 235),
-            scrim = argb(0.12f, 248, 248, 250),
+            scrim = argb(0.18f, 248, 248, 250),
             edge = argb(0.92f, 255, 255, 255),
             ringTrack = argb(0.14f, 60, 60, 67),
             textArgb = text,

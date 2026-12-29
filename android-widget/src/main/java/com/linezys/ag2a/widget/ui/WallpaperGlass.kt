@@ -56,8 +56,30 @@ object WallpaperGlass {
         override fun sizeOf(key: String, value: Frost): Int = value.pixels.size * 4
     }
 
-    /** 算过但失败的 key：避免每次重组都重新尝试解码壁纸造成风暴。 */
-    private val failed: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
+    /**
+     * 算过但失败的 key → 失败时刻。
+     * ⛔ 必须带 TTL：以前是永久黑名单，只有 App 内授权按钮会 invalidate()。
+     *    用户直接在系统设置里授权、或动态壁纸临时取不到图后来恢复，桌面会一直
+     *    停在不透明回退态直到进程重启。现在过期自动重试。
+     */
+    private val failed: MutableMap<String, Long> =
+        Collections.synchronizedMap(object : LinkedHashMap<String, Long>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 64
+        })
+
+    private const val FAILED_TTL_MS = 60_000L
+
+    private fun isFailed(key: String): Boolean {
+        val at = failed[key] ?: return false
+        if (android.os.SystemClock.elapsedRealtime() - at < FAILED_TTL_MS) return true
+        failed.remove(key)
+        return false
+    }
+
+    /** 上限在**写入时**生效：以前把清理写在 compute() 里，持续失败根本进不去，清理是死逻辑。 */
+    private fun markFailed(key: String) {
+        failed[key] = android.os.SystemClock.elapsedRealtime()
+    }
 
     /** 正在算的 key：避免同一 key 在算完前被多次重组重复触发。 */
     private val inFlight: MutableSet<String> = Collections.synchronizedSet(HashSet<String>())
@@ -69,6 +91,16 @@ object WallpaperGlass {
 
     @Volatile
     private var seedCache: Seed? = null
+
+    /** 壁纸 id 的短时缓存：composition 每次重组都发 Binder IPC 太浪费。 */
+    private class IdAt(val id: Int, val at: Long)
+
+    @Volatile
+    private var idCache: IdAt? = null
+
+    /** 上一次看到的授权状态；翻转时清缓存，让「在系统设置里授权」也能立刻生效。 */
+    @Volatile
+    private var lastPermGranted: Boolean? = null
 
     /**
      * 重绘通知节流：**按 key** 记账，同一 key 5 秒内只通知一次。
@@ -98,10 +130,16 @@ object WallpaperGlass {
         return if (granted) null else perm
     }
 
-    private fun wallpaperId(wm: WallpaperManager): Int = try {
-        wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
-    } catch (t: Throwable) {
-        -1
+    private fun wallpaperId(wm: WallpaperManager): Int {
+        val now = android.os.SystemClock.elapsedRealtime()
+        idCache?.let { if (now - it.at < 2_000L) return it.id }
+        val id = try {
+            wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+        } catch (t: Throwable) {
+            -1
+        }
+        idCache = IdAt(id, now)
+        return id
     }
 
     /**
@@ -158,6 +196,11 @@ object WallpaperGlass {
      */
     fun render(context: Context, wDp: Float, hDp: Float, radiusDp: Float): Bitmap? {
         val app = context.applicationContext
+        // 授权状态翻转（用户去系统设置里给了权限 / 系统自动撤销）时清掉缓存与失败记录，
+        // 否则 failed 的 TTL 内仍会回退，且旧的不透明底图会一直命中缓存。
+        val granted = missingPermission(app) == null
+        if (lastPermGranted != null && lastPermGranted != granted) invalidate()
+        lastPermGranted = granted
         val (bw, bh) = targetSize(app, wDp, hDp)
         val wm = try {
             WallpaperManager.getInstance(app)
@@ -171,7 +214,7 @@ object WallpaperGlass {
         if (id < 0) return null
         val key = "$id:$bw:$bh:$radiusDp"
         cache.get(key)?.let { return Bitmap.createBitmap(it.pixels, it.w, it.h, Bitmap.Config.ARGB_8888) }
-        if (failed.contains(key)) return null
+        if (isFailed(key)) return null
         if (!inFlight.add(key)) return null
         scope.launch {
             try {
@@ -190,7 +233,10 @@ object WallpaperGlass {
         val prev = notifyAt[key]
         if (prev != null && now - prev < 5_000L) return
         notifyAt[key] = now
-        runCatching { updateAllWidgets(context) }
+        // 失败要留痕：以前 runCatching 静默吞掉，重绘不生效时无从排查。
+        runCatching { updateAllWidgets(context) }.onFailure {
+            Log.i(TAG, "请求重绘失败：${it.javaClass.simpleName}: ${it.message}")
+        }
     }
 
     /** 同步探测，**只允许在 IO 线程调用**（Activity 诊断 / 预热用）。 */
@@ -214,11 +260,11 @@ object WallpaperGlass {
             wm.drawable
         } catch (t: Throwable) {
             Log.i(TAG, "取壁纸位图失败：${t.javaClass.simpleName}: ${t.message}")
-            if (key != null) failed.add(key)
+            if (key != null) markFailed(key)
             return Probe(false, "回退：取色（拿不到壁纸位图 · ${t.javaClass.simpleName}）", seed)
         }
         if (drawable == null) {
-            if (key != null) failed.add(key)
+            if (key != null) markFailed(key)
             return Probe(false, "回退：取色（拿不到壁纸位图）", seed)
         }
         return try {
@@ -233,7 +279,7 @@ object WallpaperGlass {
             Probe(true, "壁纸模糊已启用", seed)
         } catch (t: Throwable) {
             Log.i(TAG, "渲染壁纸底图失败：${t.javaClass.simpleName}: ${t.message}")
-            if (key != null) failed.add(key)
+            if (key != null) markFailed(key)
             Probe(false, "回退：取色（渲染失败 · ${t.javaClass.simpleName}）", seed)
         }
     }
@@ -246,12 +292,11 @@ object WallpaperGlass {
         //   它误删「新一代」的同名 key，导致重复计算。旧壁纸 id 的 key 与新 id 不同，
         //   算完写回缓存也只是多一条会被 LRU 淘汰的旧条目，无害。
         seedCache = null
+        idCache = null
         notifyAt.clear()
     }
 
     private fun compute(d: Drawable, bw: Int, bh: Int, radiusPx: Float): Frost {
-        // failed 集合按壁纸/尺寸组合增长，换壁纸多次后需要有上限，别无限攒
-        if (failed.size > 64) failed.clear()
         val small = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(small)

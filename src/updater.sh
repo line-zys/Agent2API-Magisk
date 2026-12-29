@@ -378,24 +378,36 @@ check_once() {
     _lk="$WORK/.upd.lock"
     _lkf="$WORK/.upd.flock"
     _lk_mine=0
-    _flock=$(command -v flock 2>/dev/null)
-    # ⛔ exec 重定向失败会直接终止非交互 shell，先确认锁文件能写再走这条路。
-    if [ -n "$_flock" ] && ! ( : >> "$_lkf" ) 2>/dev/null; then
-        _flock=""
+    # ⛔ 选路必须**与 PATH 无关**：daemon 由 service.sh 的 setsid 拉起，`updater.sh now`
+    #    由用户 shell 触发，两者 PATH 不同。用 command -v 会让一个进程走内核锁、
+    #    另一个走文件锁 —— 两条路径互不可见，互斥彻底失效。这里只认固定路径。
+    _flock=""
+    for _f in /system/bin/flock /system/xbin/flock; do
+        [ -x "$_f" ] && { _flock="$_f"; break; }
+    done
+    if [ -z "$_flock" ] && [ -n "$BUSYBOX" ] && "$BUSYBOX" flock --help >/dev/null 2>&1; then
+        _flock="$BUSYBOX flock"
     fi
     if [ -n "$_flock" ]; then
         # 首选内核 advisory 锁：进程一死内核自动释放，根本不存在「残留锁」，
         # 也就没有「判残留 → 删锁 → 重抢」这套动作自带的竞态。
         # 锁文件常驻不删：unlink 会让后来者锁到新 inode，互斥直接失效。
+        # ⛔ exec 重定向失败会直接终止非交互 shell，先确认能写；写不了就**放弃本轮**，
+        #    绝不降级到文件锁（降级 = 两条路径混用）。
+        if ! ( : >> "$_lkf" ) 2>/dev/null; then
+            say "锁文件不可写（$_lkf），跳过本轮"
+            return 3
+        fi
         exec 9>>"$_lkf"
         if "$_flock" -n 9 2>/dev/null; then
             _lk_mine=1
-            rm -f "$_lk" 2>/dev/null
         else
             exec 9>&-
             say "另一轮更新正在进行，跳过"
             return 3
         fi
+        # ⚠ 不碰 $_lk：那是文件锁路径的锁，删它等于破坏另一条路径的互斥。
+        #    旧版遗留的 .upd.lock 文件留着不管，只有几个字节，走 flock 后永远不再读它。
     else
         # 回退路径（设备没有 flock）：noclobber 原子创建 + 内容一次写入。
         # 旧版用的是「锁目录 + 里面的 pid 文件」，升级后要先清掉。
@@ -413,12 +425,30 @@ check_once() {
                 say "另一轮更新正在进行（pid $_lp），跳过"
                 return 3
             fi
-            # ⚠ 删之前再核一次：从读到删之间别人可能已经抢到并写了自己的 pid，
-            #   无条件 rm 会把活锁删掉，两个 check_once 同时跑。
-            _lp2=$(cat "$_lk" 2>/dev/null | tr -dc '0-9')
-            if [ "$_lp2" = "$_lp" ]; then
-                rm -f "$_lk" 2>/dev/null
-                ( set -o noclobber; printf '%s\n' "$$" > "$_lk" ) 2>/dev/null && _lk_mine=1
+            # ⛔ 空 pid ≠ 残留锁：另一进程可能刚 noclobber 建好文件、printf 还没落盘。
+            #    以前空==空 判相等就删，等于把别人刚抢到的锁删掉。
+            #    现在空 pid 必须**证明**它已经很旧（>10 分钟）才允许清理；
+            #    证明不了就跳过本轮（下个 tick 再来），绝不冒险删。
+            _stale=0
+            if [ -n "$_lp" ]; then
+                _stale=1        # pid 明确且进程已死
+            else
+                _mt=$(date -r "$_lk" +%s 2>/dev/null | tr -dc '0-9')
+                if [ -z "$_mt" ]; then
+                    # date -r 不可用时退回 find -mmin；两者都没有就不清理
+                    [ -n "$(find "$_lk" -maxdepth 0 -mmin +10 2>/dev/null)" ] && _stale=1
+                else
+                    _now=$(date +%s 2>/dev/null | tr -dc '0-9')
+                    [ -n "$_now" ] && [ "$((_now - _mt))" -gt 600 ] && _stale=1
+                fi
+            fi
+            if [ "$_stale" = "1" ]; then
+                # 删之前再核一次内容：从读到删之间别人可能已经抢到并写了自己的 pid。
+                _lp2=$(cat "$_lk" 2>/dev/null | tr -dc '0-9')
+                if [ "$_lp2" = "$_lp" ]; then
+                    rm -f "$_lk" 2>/dev/null
+                    ( set -o noclobber; printf '%s\n' "$$" > "$_lk" ) 2>/dev/null && _lk_mine=1
+                fi
             fi
         fi
         # 抢到也要回读确认锁里写的是自己：被别人删掉重建时立刻退让。
@@ -428,7 +458,12 @@ check_once() {
         fi
     fi
     [ "$_lk_mine" = "1" ] || { say "另一轮更新正在进行，跳过"; return 3; }
-    trap 'rm -f "$_lk" 2>/dev/null; exec 9>&- 2>/dev/null' EXIT INT TERM HUP
+    # 只释放自己那把锁：走 flock 时不能删文件锁，走文件锁时没有 fd 9。
+    if [ -n "$_flock" ]; then
+        trap 'exec 9>&- 2>/dev/null' EXIT INT TERM HUP
+    else
+        trap 'rm -f "$_lk" 2>/dev/null' EXIT INT TERM HUP
+    fi
 
     ag2a_rotate "$LOG" 262144
 

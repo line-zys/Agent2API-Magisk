@@ -52,12 +52,22 @@ class AddToHomeActivity : ComponentActivity() {
     private var appearance = WidgetAppearance()
     private var appearanceTouched = false
     private var diagReport: Diagnostics.Report? = null
+    private var diagAt: Long = 0L
 
-    /** 诊断只跑一份：onResume 与授权回调可能同时触发，不加锁会并发打两次 /api/panel/status。 */
+    /**
+     * 诊断只跑一份：onResume 与授权回调可能同时触发，不加锁会并发打两次 /api/panel/status。
+     * 结果带 60 秒保鲜期：以前缓存只在点击/授权时失效，切了网络回来看到的还是旧结论。
+     */
     private val diagMutex = kotlinx.coroutines.sync.Mutex()
 
     private suspend fun diagnosticsReport(): Diagnostics.Report = diagMutex.withLock {
-        diagReport ?: Diagnostics.report(this).also { diagReport = it }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = diagReport
+        if (cached != null && now - diagAt < DIAG_TTL_MS) return@withLock cached
+        Diagnostics.report(this).also {
+            diagReport = it
+            diagAt = android.os.SystemClock.elapsedRealtime()
+        }
     }
 
     /** 授权是否已问过一次：必须持久化，否则进程重建后又回到「弹窗」分支，
@@ -71,6 +81,9 @@ class AddToHomeActivity : ComponentActivity() {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
         wallpaperAsked = true
+        // 授权成功就把「已问过」清掉：系统日后自动撤销权限时还能再弹一次窗，
+        // 否则标志永久为 true，用户只能自己去设置里翻。
+        if (granted) wallpaperAsked = false
         WallpaperGlass.invalidate()
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
@@ -331,8 +344,12 @@ class AddToHomeActivity : ComponentActivity() {
                 previewLiquid.blurAvailable = diag.blurAvailable
                 previewLiquid.glassSeed = diag.seed
                 view.setOnClickListener {
-                    diagReport = null
-                    refreshConfigStatus(view)
+                    // 连点节流：以前每点一次就置空缓存并重跑，连点 N 次 = N 次网络请求。
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - diagAt >= DIAG_TAP_MIN_MS) {
+                        diagReport = null
+                        refreshConfigStatus(view)
+                    }
                 }
                 updateWallpaperButton()
                 val dotColor = when {
@@ -350,5 +367,13 @@ class AddToHomeActivity : ComponentActivity() {
                     ContextCompat.getColorStateList(this@AddToHomeActivity, R.color.w_text_tertiary)
             }
         }
+    }
+
+    private companion object {
+        /** 诊断结果保鲜期：过期自动重跑，避免切网络后仍显示旧结论。 */
+        const val DIAG_TTL_MS = 60_000L
+
+        /** 点击重跑的最小间隔：挡住连点造成的重复请求。 */
+        const val DIAG_TAP_MIN_MS = 3_000L
     }
 }

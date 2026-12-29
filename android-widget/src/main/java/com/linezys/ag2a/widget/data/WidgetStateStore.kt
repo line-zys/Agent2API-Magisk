@@ -240,15 +240,6 @@ object WidgetStateStore {
         return decodeMonthDays(prefs[KEY_MONTH_DAYS])
     }
 
-    /** 仅写入非空数据；内容未变化时不写，避免触发无意义的重组。 */
-    suspend fun writeMonthDays(context: Context, days: List<MonthDay>) {
-        if (days.isEmpty()) return
-        val encoded = encodeMonthDays(days)
-        context.widgetDataStore.edit { prefs ->
-            if (prefs[KEY_MONTH_DAYS] != encoded) prefs[KEY_MONTH_DAYS] = encoded
-        }
-    }
-
     suspend fun setLook(context: Context, look: WidgetLook) {
         context.widgetDataStore.edit { prefs ->
             if (prefs[KEY_WIDGET_LOOK] != look.key) prefs[KEY_WIDGET_LOOK] = look.key
@@ -343,10 +334,19 @@ object WidgetStateStore {
      */
     suspend fun clearStaleLoading(context: Context): Boolean {
         val now = System.currentTimeMillis()
-        val configured = isConfigured(context)
-        val active = if (configured) activeRanges(context) else emptyList()
+        // 桌面绑定关系来自 AppWidgetManager，不属于 DataStore 事务，先取一次。
+        val ids = boundWidgetIds(context)
         var changed = false
         context.widgetDataStore.edit { prefs ->
+            // ⛔ configured / active 必须在**同一个 edit 快照**里算：
+            //    以前先 isConfigured() 再 activeRanges()（各自独立读、后者还会自己 edit），
+            //    三步之间配置一变就会用过期快照决定给哪个区间写错误态。
+            //    顺带省掉 2 次 DataStore 读和一次可能的额外写入。
+            val configured = prefs[KEY_CONFIGURED]
+                ?: (prefs[KEY_BASE_URL] != null && prefs[KEY_USER] != null)
+            val stored = parseWidgetRangeMap(prefs[KEY_WIDGET_RANGES])
+            val def = defaultRange(prefs)
+            val active = if (ids.isEmpty()) setOf(def) else ids.map { stored[it] ?: def }.toSet()
             RANGES.forEach { range ->
                 val key = stateKey(range)
                 val raw = prefs[key]
