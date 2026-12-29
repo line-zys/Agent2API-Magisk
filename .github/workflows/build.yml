@@ -284,6 +284,10 @@ jobs:
             "changelog": "$pages/changelog.txt"
           }
           EOF
+          # 留一份本次生成的记账内容：push 被拒后要 reset 到远端再生成，
+          # 不能靠 rebase 去合并这些生成物（必然冲突）。
+          cp update.json /tmp/ag2a-update.json
+          cp changelog.txt /tmp/ag2a-changelog.txt
           echo "$UP" > UPSTREAM
           echo "$ver" > LAST_VERSION
           echo "${{ steps.up.outputs.finger }}" > LAST_FINGER
@@ -298,14 +302,34 @@ jobs:
             echo "UPSTREAM / update.json 都没变，跳过提交"
             exit 0
           fi
-          git commit -m "chore: 发布 v$V（上游 $UP）"
-          # push 在本 job 跑几分钟、期间 main 又被推过时会被拒；先 unshallow 再 rebase 重试
-          if ! git push; then
-            echo "push 被拒，fetch --unshallow + rebase 后重试"
+          # ⛔ 这几个记账文件是**生成物**，冲突一律取本次生成的版本（-X theirs）。
+          #    以前 `git pull --rebase || true` 把冲突吞掉，仓库停在 rebase 中间的
+          #    detached HEAD，后面 git push 直接 fatal，Release 发了而 update.json
+          #    永远停在旧版本 —— 管理器那边就是「收不到更新」。
+          #    另外每次重试都重新生成一遍，避免把上一轮 rebase 的残留带进来。
+          for attempt in 1 2 3; do
+            git add UPSTREAM update.json changelog.txt LAST_VERSION LAST_FINGER LAST_CHANGELOG_SHA
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: 发布 v$V（上游 $UP）"
+            fi
+            if git push origin HEAD:main; then
+              echo "记账已推送（第 $attempt 次）"
+              exit 0
+            fi
+            echo "push 被拒，同步远端后重试"
             git fetch --unshallow --quiet 2>/dev/null || git fetch --quiet origin
-            git pull --rebase --autostash --quiet || true
-            git push
-          fi
+            git rebase --abort 2>/dev/null || true
+            git reset --hard origin/main
+            # 重新生成本次的记账内容（远端可能已经被另一次发布改过）
+            echo "$UP" > UPSTREAM
+            echo "$ver" > LAST_VERSION
+            echo "${{ steps.up.outputs.finger }}" > LAST_FINGER
+            echo "${{ steps.self.outputs.cur }}" > LAST_CHANGELOG_SHA
+            cp /tmp/ag2a-update.json update.json
+            cp /tmp/ag2a-changelog.txt changelog.txt
+          done
+          echo "::error::记账推送三次都失败"
+          exit 1
 
       - name: 没有新版
         if: steps.up.outputs.skip == '1'
