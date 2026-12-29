@@ -163,8 +163,11 @@ object WidgetPalettes {
         val accent = argb(1f, 90, 176, 255)
         val onPrimary = argb(1f, 8, 10, 14)
         val primarySoft = argb(0.22f, 90, 176, 255)
-        // 有壁纸模糊时细节已被抹平，底色可以很淡；没有模糊就必须靠覆盖率兜可读性。
-        val tintA = if (blurred) 0.16f + 0.20f * o else 0.46f + 0.28f * o
+        // 有壁纸模糊时细节已被抹平，底色可以很淡。
+        // ⛔ 没有模糊时覆盖率必须真的够高：原来拉满 100% 也只有 ~76%，
+        //    还剩 24% 的**锐利**壁纸穿上来 —— 那不是磨砂，是脏玻璃。
+        //    现在 100% → 95%，只留 5% 壁纸色调，配合颗粒才是磨砂亚克力。
+        val tintA = if (blurred) 0.16f + 0.20f * o else 0.40f + 0.55f * o
         // 内容区不再叠厚玻璃：三层同色半透明叠加会糊成一坨灰，改成极淡的分区暗示
         val glassA = 0.07f + 0.03f * o
         val glassStrongA = 0.10f + 0.04f * o

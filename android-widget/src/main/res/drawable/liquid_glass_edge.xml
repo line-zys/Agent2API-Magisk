@@ -15,7 +15,31 @@
         </shape>
     </item>
 
-    <!-- 2. 内侧折射亮线：左上方受光最强，右下衰减，模拟玻璃倒角 -->
+    <!-- 2. 边缘柔光：两层宽而极淡的描边，近似磨砂玻璃边缘的散射光晕 -->
+    <item
+        android:bottom="2dp"
+        android:left="2dp"
+        android:right="2dp"
+        android:top="2dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="22dp" />
+            <solid android:color="@android:color/transparent" />
+            <stroke android:width="7dp" android:color="@color/lg_glow_wide" />
+        </shape>
+    </item>
+    <item
+        android:bottom="2dp"
+        android:left="2dp"
+        android:right="2dp"
+        android:top="2dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="22dp" />
+            <solid android:color="@android:color/transparent" />
+            <stroke android:width="3dp" android:color="@color/lg_glow_mid" />
+        </shape>
+    </item>
+
+    <!-- 3. 内侧折射亮线：左上方受光最强，右下衰减，模拟玻璃倒角 -->
     <item
         android:bottom="1dp"
         android:left="1dp"

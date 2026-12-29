@@ -28,7 +28,8 @@ object Diagnostics {
             "前台直连失败 ${e.javaClass.simpleName}: ${(e.message ?: "").take(70)}"
         }
         val seed = WallpaperGlass.seedColor(context)
-        val seedText = seed?.let { String.format(Locale.US, "#%06X", it and 0xFFFFFF) } ?: "取不到"
+        val seedText = seed?.let { String.format(Locale.US, "#%06X", it and 0xFFFFFF) }
+            ?: ("取不到" + (WallpaperGlass.lastSeedError?.let { " · $it" } ?: ""))
         WallpaperGlass.render(context, 200f, 200f, 24f)
         val perm = WallpaperGlass.missingPermission(context)
         val permText = if (perm != null) "未授权读壁纸" else "壁纸权限已授予"

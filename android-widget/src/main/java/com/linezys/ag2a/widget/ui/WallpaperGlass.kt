@@ -49,6 +49,11 @@ object WallpaperGlass {
     var lastDrawableError: String? = null
         private set
 
+    /** 取壁纸主色失败的原因；getWallpaperColors 也可能被 ROM 拦。 */
+    @Volatile
+    var lastSeedError: String? = null
+        private set
+
     /** 读取壁纸位图所需的权限；已授予时返回 null。 */
     fun missingPermission(context: Context): String? {
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -72,6 +77,7 @@ object WallpaperGlass {
         }
     } catch (t: Throwable) {
         Log.i(TAG, "取壁纸主色失败：${t.javaClass.simpleName}")
+        lastSeedError = t.javaClass.simpleName
         null
     }
 

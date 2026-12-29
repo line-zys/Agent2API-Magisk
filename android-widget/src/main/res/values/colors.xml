@@ -66,10 +66,10 @@
     <color name="app_style_selected_stroke">#0A7AFF</color>
 
     <!-- 透明磨砂液态玻璃：乳白磨砂雾面 + 细灰边 + 顶部微高光 -->
-    <!-- 雾面压淡：磨砂交给壁纸模糊，这里只做一点点乳白 -->
-    <color name="lg_frost_top">#24FFFFFF</color>
-    <color name="lg_frost_mid">#18FFFFFF</color>
-    <color name="lg_frost_bottom">#10FFFFFF</color>
+    <!-- 乳白雾面：无壁纸模糊时靠它 + 高覆盖底色 + 颗粒做出磨砂 -->
+    <color name="lg_frost_top">#2EFFFFFF</color>
+    <color name="lg_frost_mid">#20FFFFFF</color>
+    <color name="lg_frost_bottom">#14FFFFFF</color>
     <color name="lg_border">#29000000</color>
     <color name="lg_top_line">#66FFFFFF</color>
 
@@ -79,6 +79,9 @@
     <color name="lg_specular">#59FFFFFF</color>
     <color name="lg_sheen">#2EFFFFFF</color>
     <color name="lg_thickness">#3D000000</color>
+    <!-- 边缘柔光：磨砂玻璃在边缘散射更强，用三层递减描边近似一圈内侧光晕 -->
+    <color name="lg_glow_wide">#0FFFFFFF</color>
+    <color name="lg_glow_mid">#1FFFFFFF</color>
 
     <!-- 选中区间胶囊：半透明白 + 亮边，不再是纯白实心 -->
     <color name="lg_seg_top">#4DFFFFFF</color>

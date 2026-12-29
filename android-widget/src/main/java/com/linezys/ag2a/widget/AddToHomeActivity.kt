@@ -48,10 +48,12 @@ class AddToHomeActivity : ComponentActivity() {
     private lateinit var enableWallpaper: TextView
     private var appearance = WidgetAppearance()
     private var appearanceTouched = false
+    private var wallpaperAsked = false
 
     private val wallpaperPerm = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
+        wallpaperAsked = true
         lifecycleScope.launch {
             WallpaperGlass.render(this@AddToHomeActivity, 200f, 200f, 24f)
             if (!granted) {
@@ -88,15 +90,24 @@ class AddToHomeActivity : ComponentActivity() {
         enableWallpaper = findViewById(R.id.enableWallpaper)
         enableWallpaper.setOnClickListener {
             val perm = WallpaperGlass.missingPermission(this)
-            if (perm != null) {
-                wallpaperPerm.launch(perm)
-            } else {
+            if (perm == null) {
                 lifecycleScope.launch {
                     WallpaperGlass.render(this@AddToHomeActivity, 200f, 200f, 24f)
                     updateWallpaperButton()
                     refreshConfigStatus(findViewById(R.id.configStatus))
                     updateAllWidgets(this@AddToHomeActivity)
                 }
+            } else if (!wallpaperAsked) {
+                wallpaperPerm.launch(perm)
+            } else {
+                // HyperOS / MIUI 常直接拒掉弹窗，或用户勾了「不再询问」：
+                // 这时唯一可行的路是系统设置里的应用权限页。
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", packageName, null),
+                    )
+                )
             }
         }
         updateWallpaperButton()
@@ -137,10 +148,10 @@ class AddToHomeActivity : ComponentActivity() {
     private fun updateWallpaperButton() {
         if (!::enableWallpaper.isInitialized) return
         val blocked = WallpaperGlass.missingPermission(this) != null
-        enableWallpaper.text = if (blocked) {
-            getString(R.string.home_enable_wallpaper)
-        } else {
-            getString(R.string.home_wallpaper_on)
+        enableWallpaper.text = when {
+            !blocked -> getString(R.string.home_wallpaper_on)
+            wallpaperAsked -> getString(R.string.home_wallpaper_settings)
+            else -> getString(R.string.home_enable_wallpaper)
         }
     }
 
