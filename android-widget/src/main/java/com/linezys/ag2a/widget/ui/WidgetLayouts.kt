@@ -1449,17 +1449,11 @@ private fun FullBody(
     // 空间预算：统计条 + 分布面板 + 月度热力图。
     // 热力图比折线更密、更实用，而且能把 4x4 拉高后多出来的高度吃掉 ——
     // 模型只有两三个时分布面板本身填不满，以前那多出来的一截就是大片空白。
-    // 分布面板保底 76dp（环图 + 两行模型足够）。
+    // 分布面板保底 76dp（环图 + 两行模型足够）——只用于决定要不要塞热力图/趋势。
     val panelMinH = 76f
-    var showStats = contentH >= 268f
-    var avail = contentH - (topbarH + heroH + segH + footerH + (if (showStats) statsH else 0f)) -
+    val showStats = contentH >= 268f
+    val avail = contentH - (topbarH + heroH + segH + footerH + (if (showStats) statsH else 0f)) -
         gap * (4 + (if (showStats) 1 else 0))
-    // ⛔ 预算不够时先砍统计条，而不是把 panelH 抬到保底值：
-    //    抬高只会让内部按 76dp 排版、实际却只拿到 70dp，环图和模型行被裁。
-    if (showStats && avail < panelMinH) {
-        showStats = false
-        avail += statsH + gap
-    }
     val heatBlockH = heatLabelH + heatLabelGap + minHeatH + gap
     val showHeat = state.monthDays.isNotEmpty() && avail >= panelMinH + heatBlockH
     val heatH = if (showHeat) {
@@ -1476,8 +1470,8 @@ private fun FullBody(
     // ⛔ panelH 只用来决定环图大小 / 模型行数，**不再当固定高度用**：
     //    绝对高度预算一旦和宿主实际给的高度对不上，多出来的那截就是底部大片空白，
     //    底栏还会被挤出去。面板改吃 weight，剩余高度全归它，底栏永远在最下面。
-    // 只在预算真的低于 48dp（极端矮）时才兜底，正常 FULL 尺寸下 panelH == 真实预算，
-    // 内部环图/行数不会高估。
+    // ⛔ 兜底值必须低于任何真实 FULL 尺寸下的 avail（最矮 4×4 也有 ~67dp），
+    //    否则又会把内部尺寸抬高、环图被裁。48dp 只在极端矮时兜底。
     val panelH = (avail - heatBlock - trendBlock).coerceAtLeast(48f)
 
     val panelPadH = if (contentW >= 300f) 14f else 10f
