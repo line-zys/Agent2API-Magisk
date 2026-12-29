@@ -1440,8 +1440,12 @@ private fun FullBody(
     } else {
         0f
     }
-    val panelH = (avail - (if (showHeat) heatH + heatLabelH + heatLabelGap + gap else 0f))
-        .coerceAtLeast(64f)
+    // 没有月度数据时保留折线趋势：不能因为引入热力图就把原有功能静默删掉
+    val trendH = if (contentH >= 400f) 40f else 32f
+    val showTrend = !showHeat && state.trend.size > 1 && avail >= 88f + trendH + gap
+    val heatBlock = if (showHeat) heatH + heatLabelH + heatLabelGap + gap else 0f
+    val trendBlock = if (showTrend) trendH + gap else 0f
+    val panelH = (avail - heatBlock - trendBlock).coerceAtLeast(64f)
 
     val panelPadH = if (contentW >= 300f) 14f else 10f
     val panelPadV = if (contentH >= 300f) 10f else 8f
@@ -1536,6 +1540,37 @@ private fun FullBody(
                 heightDp = heatH,
                 showLabels = false,
             )
+        }
+        if (showTrend) {
+            Spacer(GlanceModifier.height(gap.dp))
+            Row(
+                modifier = GlanceModifier.fillMaxWidth().height(trendH.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = GlanceModifier.width(84.dp)) {
+                    Text(
+                        "Token 趋势",
+                        style = TextStyle(
+                            color = palette.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                    )
+                    Spacer(GlanceModifier.height(1.dp))
+                    Text(
+                        "近 14 天",
+                        style = TextStyle(color = palette.textTertiary, fontSize = 10.sp),
+                        maxLines = 1,
+                    )
+                }
+                Spacer(GlanceModifier.width(8.dp))
+                SparklineView(
+                    points = state.trend,
+                    widthDp = (contentW - 92f).coerceAtLeast(60f),
+                    heightDp = trendH,
+                )
+            }
         }
 
         Spacer(GlanceModifier.height(gap.dp))

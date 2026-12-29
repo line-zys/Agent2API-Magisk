@@ -41,6 +41,13 @@ class StatsRefreshWorker(
         RefreshScheduler.ensurePeriodic(context)
         WidgetStateStore.migrateLegacyIfNeeded(context)
 
+        // 兜底扫描：只清过期 loading，不联网。由交互侧延时入队，
+        // 保证 Worker 被系统杀掉后转圈不会挂到下一次 15 分钟周期。
+        if (inputData.getBoolean(KEY_SWEEP_ONLY, false)) {
+            if (WidgetStateStore.clearStaleLoading(context)) updateAllWidgets(context)
+            return Result.success()
+        }
+
         if (!WidgetStateStore.isConfigured(context)) {
             updateAllWidgets(context)
             return Result.success()
@@ -77,6 +84,7 @@ class StatsRefreshWorker(
             }
         }
         if (loadingChanged) updateAllWidgets(context)
+        if (loadingChanged) RefreshScheduler.scheduleStaleSweep(context)
 
         val baseUrl = WidgetStateStore.baseUrl(context)
         val initialAccess = try {
@@ -130,9 +138,8 @@ class StatsRefreshWorker(
             }
             when (outcome) {
                 is FetchOutcome.Success -> {
-                    WidgetStateStore.writeRangeState(context, outcome.state)
-                    // 热力图数据全局保存一份，独立于各组件统计区间
-                    WidgetStateStore.writeMonthDays(context, outcome.state.monthDays)
+                    // 区间数据 + 全局热力图一次落盘，避免中间态
+                    WidgetStateStore.writeRangeStateWithMonth(context, outcome.state)
                     updateAllWidgets(context)
                 }
                 FetchOutcome.NeedLogin -> {
@@ -190,5 +197,6 @@ class StatsRefreshWorker(
 
     companion object {
         const val KEY_PRIORITY_RANGE = "priority_range"
+        const val KEY_SWEEP_ONLY = "sweep_only"
     }
 }

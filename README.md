@@ -21,7 +21,9 @@
 3. **首次安装要重启手机**：刷 zip 只解到 `modules_update/`，模块目录要重启才整体替换，安装器会提示「首次安装，重启设备后自动运行」。
    只有升级安装（模块已在）才不用重启：`customize.sh` 会把 `bin/`+`ui/` 同步到 `/data/adb/ag2a/rt/`，再用新脚本停旧起新；
 4. 重启后打开 `http://127.0.0.1:<第 2 步选的端口>/`（默认 3065）自己建管理员（密码 ≥8 位，不预设默认账号）。
-5. **伴生小组件 App 随模块自动安装**：模块 zip 内含 `app/Agent2API-Widget.apk`，刷入时 `customize.sh` 会执行 `pm install -r`（已是最新 versionCode 则跳过）；若刷入环境没有 `pm` 或安装失败，会写 `.widget_install_pending`，开机后由 `service.sh` 等系统启动完成自动补装。模块内打包 release（不可调试）APK，用**私有密钥**固定签名（密钥不入库，CI 从 GitHub Actions secret 解码到 runner 临时目录），模块升级可覆盖安装并保留 App 配置与桌面小组件绑定；若本机已安装的旧版 App 使用不同签名，会提示先卸载旧版，卸载后 `.widget_install_blocked` 自动失效、下次开机即补装。卸载模块会**一并卸载**小组件 App（它保存着面板令牌与网关 API Key）。
+5. **伴生小组件 App 随模块自动安装**：模块 zip 内含 `app/Agent2API-Widget.apk`，刷入时 `customize.sh` 会执行 `pm install -r`（已是最新 versionCode 则跳过）；若刷入环境没有 `pm` 或安装失败，会写 `.widget_install_pending`，开机后由 `service.sh` 等系统启动完成自动补装。模块内打包 release（不可调试）APK，用**私有密钥**固定签名（密钥不入库，CI 从 GitHub Actions secret 解码到 runner 临时目录），模块升级可覆盖安装并保留 App 配置与桌面小组件绑定；若本机已安装的旧版 App 使用不同签名，会提示先卸载旧版，卸载后 `.widget_install_blocked` 自动失效、下次开机即补装。卸载模块默认**一并卸载**小组件 App（它保存着面板令牌与网关 API Key）；想保留就先 `touch /data/adb/ag2a/keep`，数据目录与 App 会一起留下。
+
+   **液态玻璃的「真壁纸模糊」需要一次授权**：应用入口页 → 外观风格卡底部「启用壁纸模糊」。Android 13+ 授「照片和视频」、12 及以下授「存储」，仅用于读取当前壁纸做模糊，不访问相册内容。未授权时自动回退为「高覆盖磨砂 + 中性底色」，功能不受影响，只是没有壁纸模糊与自适应取色。若系统直接拒掉弹窗，按钮会变成「去系统设置授权」。
 
    > **从 v0.7.1 及更早版本升级需先卸载旧小组件**：旧版用的是公开提交在仓库里的 debug 签名（口令 `android`），任何人都能构造同签名 APK 覆盖安装并读取其中的凭据，因此 v0.7.2 起换成私有密钥。请在系统设置里卸载「Agent2API Widget」后再刷入本模块，然后在小组件配置页重新登录一次。
 
@@ -75,7 +77,7 @@ su -c "sh $M/rt.sh status"          # rt/ 与模块目录各是哪个版本
 su -c "tail -50 /data/adb/ag2a/run.log"
 ```
 
-卸载会清干净，但只碰 `/data/adb/modules/ag2a`、`/data/adb/modules_update/ag2a`、`/data/adb/ag2a` 三个逐字写死的路径（`uninstall.sh` 的 `safe_rm` 白名单）；同时按固定包名 `pm uninstall` 伴生小组件 App（它保存着面板 refreshToken 与网关 API Key）。环境里没有 `pm` 时会提示手动卸载。
+卸载会清干净，但只碰 `/data/adb/modules/ag2a`、`/data/adb/modules_update/ag2a`、`/data/adb/ag2a` 三个逐字写死的路径（`uninstall.sh` 的 `safe_rm` 白名单）；同时按固定包名 `pm uninstall` 伴生小组件 App（带 60 秒超时，并以 `pm path` 核实结果，不会失败也报成功）。存在 `/data/adb/ag2a/keep` 时数据目录与 App 都保留。环境里没有 `pm` 时会提示手动卸载。
 想重装保留账号：卸载前 `touch /data/adb/ag2a/keep`。
 
 ## 为什么升级不用重启手机

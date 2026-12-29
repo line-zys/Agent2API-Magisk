@@ -90,18 +90,35 @@ done
 
 echo "[ag2a] 网关 / 看门狗 / dnsstub / 更新排班 / 旧版循环已停止。"
 
-# 伴生小组件 App 随模块一起卸载：它持有面板 refreshToken 与网关 API Key，
-# 模块删了却把它留在系统里，既是残留也是凭据残留。只按固定包名卸，不用通配。
-_pm=$(command -v pm 2>/dev/null)
-[ -n "$_pm" ] || _pm=/system/bin/pm
-if [ -x "$_pm" ]; then
-    if "$_pm" path com.linezys.ag2a.widget >/dev/null 2>&1; then
-        "$_pm" uninstall com.linezys.ag2a.widget >/dev/null 2>&1 ||
-            "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
-        echo "[ag2a] 伴生小组件 App 已卸载。"
-    fi
+# 伴生小组件 App 默认随模块卸载（它持有面板 refreshToken 与网关 API Key）。
+# ⚠ 与数据目录同一口径：存在 $WORK/keep 时一并保留，方便重装后继续用同一个账号。
+# ⚠ 必须带超时：安装器可能弹窗卡住，没有 timeout 会把整个卸载流程阻塞住
+#   （安装路径 lib.sh 早就带了 90s，卸载这里以前漏了）。
+if [ -f "$WORK/keep" ]; then
+    echo "[ag2a] 检测到 $WORK/keep，保留伴生小组件 App。"
 else
-    echo "[ag2a] 没有 pm，伴生小组件 App（com.linezys.ag2a.widget）请手动卸载。"
+    _pm=$(command -v pm 2>/dev/null)
+    [ -n "$_pm" ] || _pm=/system/bin/pm
+    _pto=$(command -v timeout 2>/dev/null)
+    if [ -x "$_pm" ]; then
+        if "$_pm" path com.linezys.ag2a.widget >/dev/null 2>&1; then
+            if [ -n "$_pto" ]; then
+                "$_pto" 60 "$_pm" uninstall com.linezys.ag2a.widget >/dev/null 2>&1
+                "$_pto" 60 "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
+            else
+                "$_pm" uninstall com.linezys.ag2a.widget >/dev/null 2>&1
+                "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
+            fi
+            # 不能无论成败都报「已卸载」：以 pm path 是否还在为准
+            if "$_pm" path com.linezys.ag2a.widget >/dev/null 2>&1; then
+                echo "[ag2a] ⚠ 伴生小组件 App 未卸载成功，请在系统设置里手动卸载。" >&2
+            else
+                echo "[ag2a] 伴生小组件 App 已卸载。"
+            fi
+        fi
+    else
+        echo "[ag2a] 没有 pm，伴生小组件 App（com.linezys.ag2a.widget）请手动卸载。"
+    fi
 fi
 
 # 运行体自检：rt/ 里还留着二进制就说明进程没停干净（下面删数据目录会连带删掉）

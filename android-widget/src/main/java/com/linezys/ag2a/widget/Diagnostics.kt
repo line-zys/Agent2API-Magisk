@@ -17,7 +17,10 @@ import java.util.Locale
  * 两边都不通 ⇒ App 级联网权限或网关确实没起。
  */
 object Diagnostics {
-    suspend fun report(context: Context): String = withContext(Dispatchers.IO) {
+    /** 一次探测同时服务诊断文案与预览卡，避免重复解码壁纸 / 重复模糊。 */
+    data class Report(val text: String, val blurAvailable: Boolean, val seed: Int?)
+
+    suspend fun report(context: Context): Report = withContext(Dispatchers.IO) {
         val port = WidgetStateStore.savedPort(context) ?: WidgetStateStore.DEFAULT_PORT
         val base = WidgetStateStore.baseUrlFor(port)
         val probe = try {
@@ -27,12 +30,15 @@ object Diagnostics {
         } catch (e: Exception) {
             "前台直连失败 ${e.javaClass.simpleName}: ${(e.message ?: "").take(70)}"
         }
-        val seed = WallpaperGlass.seedColor(context)
-        val seedText = seed?.let { String.format(Locale.US, "#%06X", it and 0xFFFFFF) }
-            ?: ("取不到" + (WallpaperGlass.lastSeedError?.let { " · $it" } ?: ""))
-        WallpaperGlass.render(context, 200f, 200f, 24f)
         val perm = WallpaperGlass.missingPermission(context)
         val permText = if (perm != null) "未授权读壁纸" else "壁纸权限已授予"
-        "$probe\n${WallpaperGlass.lastMode}\n壁纸主色 $seedText · $permText"
+        // probe 同步算（本函数已在 IO），结果自带失败原因，不读全局可变状态
+        val glass = WallpaperGlass.probe(context, 200f, 200f, 24f)
+        val seedText = glass.seed?.let { String.format(Locale.US, "#%06X", it and 0xFFFFFF) } ?: "取不到"
+        Report(
+            text = "$probe\n${glass.mode}\n壁纸主色 $seedText · $permText",
+            blurAvailable = glass.bitmap != null,
+            seed = glass.seed,
+        )
     }
 }

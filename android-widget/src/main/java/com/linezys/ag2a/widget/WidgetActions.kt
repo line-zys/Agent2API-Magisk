@@ -79,6 +79,7 @@ internal object WidgetInteraction {
         }
         WidgetStateStore.writeRangeState(ctx, optimistic)
         updateAllWidgets(ctx)
+        RefreshScheduler.scheduleStaleSweep(ctx)
         if (!RefreshScheduler.requestImmediate(ctx, requested)) {
             val fallbackError = targetResolved.error ?: "无法启动刷新"
             WidgetStateStore.writeRangeState(

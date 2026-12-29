@@ -128,6 +128,13 @@ jobs:
                   phoff = int.from_bytes(d[32:40], "little")
                   phentsize = int.from_bytes(d[54:56], "little")
                   phnum = int.from_bytes(d[56:58], "little")
+                  shoff = int.from_bytes(d[40:48], "little")
+                  shentsize = int.from_bytes(d[58:60], "little")
+                  # PN_XNUM(0xffff)：真实段数在 section 0 的 sh_info 里，直接用 phnum 会遍历 65535 次
+                  if phnum == 0xFFFF and shoff and shentsize >= 64:
+                      phnum = int.from_bytes(d[shoff + 44:shoff + 48], "little")
+                  if phentsize < 56 or phoff <= 0 or phnum <= 0 or phoff + phnum * phentsize > len(d):
+                      sys.exit("%s 程序头表越界或非法（phoff=%d phnum=%d phentsize=%d）" % (path, phoff, phnum, phentsize))
                   interps = sum(
                       1 for i in range(phnum)
                       if int.from_bytes(d[phoff + i * phentsize:phoff + i * phentsize + 4], "little") == 3

@@ -24,8 +24,8 @@ android {
         applicationId = "com.linezys.ag2a.widget"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.8.2"
+        versionCode = 13
+        versionName = "0.8.3"
     }
 
     signingConfigs {
@@ -71,18 +71,24 @@ android {
     }
 }
 
-tasks.matching { it.name.startsWith("assembleRelease") || it.name.startsWith("bundleRelease") }
-    .configureEach {
-        doFirst {
-            if (!hasCompanionKey) {
-                throw GradleException(
-                    "缺少伴生 App 签名密钥：需要 AG2A_WIDGET_KEYSTORE_FILE / " +
-                        "AG2A_WIDGET_KEYSTORE_PASSWORD / AG2A_WIDGET_KEY_ALIAS / AG2A_WIDGET_KEY_PASSWORD。" +
-                        "CI 由 GitHub Actions secret 提供；本地构建请自行导出这四个变量。"
-                )
-            }
+// ⛔ 守卫必须挂在 packageRelease 上：只挂 assembleRelease 的 doFirst 太晚 ——
+//    assemble 是生命周期 task，它的 doFirst 执行时依赖（含 packageRelease）已经跑完，
+//    会先产出一个未签名 APK 再失败，本地残留包有被 build_module.py 误打进模块的风险。
+tasks.matching {
+    it.name == "packageRelease" ||
+        it.name.startsWith("assembleRelease") ||
+        it.name.startsWith("bundleRelease")
+}.configureEach {
+    doFirst {
+        if (!hasCompanionKey) {
+            throw GradleException(
+                "缺少伴生 App 签名密钥：需要 AG2A_WIDGET_KEYSTORE_FILE / " +
+                    "AG2A_WIDGET_KEYSTORE_PASSWORD / AG2A_WIDGET_KEY_ALIAS / AG2A_WIDGET_KEY_PASSWORD。" +
+                    "CI 由 GitHub Actions secret 提供；本地构建请自行导出这四个变量。"
+            )
         }
     }
+}
 
 dependencies {
     // 唯一 UI 框架：Jetpack Glance（不引 Compose UI / 图表库）

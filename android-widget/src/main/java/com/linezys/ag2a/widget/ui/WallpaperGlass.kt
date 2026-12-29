@@ -17,44 +17,58 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.Log
 import android.util.LruCache
+import com.linezys.ag2a.widget.updateAllWidgets
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.Collections
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * 真·壁纸磨砂底图（方案 B）。
+ * 真·壁纸磨砂底图。
  *
- * RemoteViews / Glance 没有 backdrop blur，拿不到「模糊我背后的东西」这个能力，
- * 所以只能自己取壁纸位图、降采样后做模糊，再当作组件底图画上去。
- * 组件不知道自己在屏幕上的坐标，按中心裁切近似 —— 因为已经重度模糊，对不齐也看不出来。
+ * RemoteViews / Glance 没有 backdrop blur，只能自己取壁纸、降采样后模糊再当底图画上去。
+ * 组件拿不到自己的屏幕坐标，按中心裁切近似 —— 重度模糊后对不齐不可见。
  *
- * 取不到壁纸（动态壁纸 / 权限不足 / 厂商限制）时返回 null，调用方回退到
- * 「取色 + 高覆盖底色」的方案 A，绝不因为拿不到壁纸就变成一坨透明。
+ * 三条硬约束（都是审查踩出来的）：
+ * 1) **缓存像素而不是 Bitmap**：Bitmap 交给 RemoteViews 后宿主可能回收，复用同一实例会
+ *    "trying to use a recycled bitmap" 崩溃。这里缓存 IntArray，每次调用新建 Bitmap。
+ * 2) **composition 里绝不阻塞**：render() 命中缓存才同步返回；未命中一律异步算完再请求重绘，
+ *    避免在 Glance composition（可能是主线程）里解码整张壁纸 + 三趟模糊。
+ * 3) **不共享可变的诊断状态**：失败原因随 [Probe] 返回，调用方自己持有。
  */
 object WallpaperGlass {
     private const val TAG = "Ag2aGlass"
 
-    /** 与 WidgetBackdropRenderer 同一上限：ARGB 70k 像素 ≈ 280KB，躲开 Binder 事务上限。 */
+    /** 与 WidgetBackdropRenderer 同上限：ARGB 70k 像素 ≈ 280KB，躲开 Binder 事务上限。 */
     private const val MAX_PIXELS = 70_000f
 
-    private val cache = LruCache<String, Bitmap>(4)
+    /** 缓存模糊后的像素（不含 Bitmap），按字节淘汰，上限 1.5MB。 */
+    private class Frost(val pixels: IntArray, val w: Int, val h: Int)
+
+    private val cache = object : LruCache<String, Frost>(1_500_000) {
+        override fun sizeOf(key: String, value: Frost): Int = value.pixels.size * 4
+    }
+
+    /** 算过但失败的 key：避免每次重组都重新尝试解码壁纸造成风暴。 */
+    private val failed: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    var lastMode: String = "未渲染"
-        private set
+    private var seedCached: Int? = null
 
-    /** 取壁纸位图失败的原因（SecurityException = 需要授权）。 */
     @Volatile
-    var lastDrawableError: String? = null
-        private set
+    private var seedKey: Int = Int.MIN_VALUE
 
-    /** 取壁纸主色失败的原因；getWallpaperColors 也可能被 ROM 拦。 */
-    @Volatile
-    var lastSeedError: String? = null
-        private set
+    /** 一次探测的结果，调用方自己持有，不依赖全局可变状态。 */
+    data class Probe(val bitmap: Bitmap?, val mode: String, val seed: Int?)
 
-    /** 读取壁纸位图所需的权限；已授予时返回 null。 */
+    /** 读取壁纸位图所需权限；已授予返回 null。 */
     fun missingPermission(context: Context): String? {
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             android.Manifest.permission.READ_MEDIA_IMAGES
@@ -66,22 +80,39 @@ object WallpaperGlass {
         return if (granted) null else perm
     }
 
-    /** 壁纸主色（API 27+，免权限）。用于把玻璃底色染成壁纸的色调。 */
-    fun seedColor(context: Context): Int? = try {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
-            null
-        } else {
-            WallpaperManager.getInstance(context)
-                .getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
-                ?.primaryColor?.toArgb()
-        }
+    private fun wallpaperId(wm: WallpaperManager): Int = try {
+        wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
     } catch (t: Throwable) {
-        Log.i(TAG, "取壁纸主色失败：${t.javaClass.simpleName}")
-        lastSeedError = t.javaClass.simpleName
-        null
+        -1
     }
 
-    fun render(context: Context, wDp: Float, hDp: Float, radiusDp: Float): Bitmap? {
+    /**
+     * 壁纸主色（API 27+）。按壁纸 ID 缓存，避免每次 Glance 重组都发一次 Binder IPC。
+     * 取不到时返回 null（调用方回退到中性底色）。
+     */
+    fun seedColor(context: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+        val wm = try {
+            WallpaperManager.getInstance(context)
+        } catch (t: Throwable) {
+            return null
+        }
+        val id = wallpaperId(wm)
+        if (id >= 0 && id == seedKey) return seedCached
+        val color = try {
+            wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb()
+        } catch (t: Throwable) {
+            Log.i(TAG, "取壁纸主色失败：${t.javaClass.simpleName}")
+            null
+        }
+        if (id >= 0) {
+            seedKey = id
+            seedCached = color
+        }
+        return color
+    }
+
+    private fun targetSize(context: Context, wDp: Float, hDp: Float): Pair<Int, Int> {
         val density = context.resources.displayMetrics.density
         var bw = (wDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
         var bh = (hDp.coerceAtLeast(1f) * density).roundToInt().coerceAtLeast(1)
@@ -91,35 +122,98 @@ object WallpaperGlass {
             bw = (bw * k).roundToInt().coerceAtLeast(1)
             bh = (bh * k).roundToInt().coerceAtLeast(1)
         }
+        return bw to bh
+    }
+
+    /**
+     * composition 用：命中缓存立刻新建 Bitmap 返回；未命中返回 null 并异步预热，
+     * 算完主动请求重绘。**任何线程都不会在这里阻塞。**
+     */
+    fun render(context: Context, wDp: Float, hDp: Float, radiusDp: Float): Bitmap? {
+        val app = context.applicationContext
+        val (bw, bh) = targetSize(app, wDp, hDp)
         val wm = try {
-            WallpaperManager.getInstance(context)
+            WallpaperManager.getInstance(app)
         } catch (t: Throwable) {
-            lastMode = "回退：取色（WallpaperManager 不可用）"
             return null
         }
-        val wallId = try {
-            wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
-        } catch (t: Throwable) {
-            -1
+        val id = wallpaperId(wm)
+        // id 取不到时不缓存：否则换壁纸后仍命中旧底图
+        val key = if (id >= 0) "$id:$bw:$bh:$radiusDp" else null
+        if (key != null) {
+            cache.get(key)?.let { return Bitmap.createBitmap(it.pixels, it.w, it.h, Bitmap.Config.ARGB_8888) }
+            if (failed.contains(key)) return null
         }
-        val key = "$wallId:$bw:$bh:$radiusDp"
-        cache.get(key)?.let { return it }
+        scope.launch {
+            val probe = probe(app, wDp, hDp, radiusDp)
+            if (probe.bitmap != null) {
+                runCatching { updateAllWidgets(app) }
+            }
+        }
+        return null
+    }
 
+    /** 同步探测，**只允许在 IO 线程调用**（Activity 诊断 / 预热用）。 */
+    fun probe(context: Context, wDp: Float, hDp: Float, radiusDp: Float): Probe {
+        val app = context.applicationContext
+        val seed = seedColor(app)
+        val (bw, bh) = targetSize(app, wDp, hDp)
+        val wm = try {
+            WallpaperManager.getInstance(app)
+        } catch (t: Throwable) {
+            return Probe(null, "回退：取色（WallpaperManager 不可用）", seed)
+        }
+        val id = wallpaperId(wm)
+        val key = if (id >= 0) "$id:$bw:$bh:$radiusDp" else null
+        if (key != null) {
+            cache.get(key)?.let {
+                return Probe(
+                    Bitmap.createBitmap(it.pixels, it.w, it.h, Bitmap.Config.ARGB_8888),
+                    "壁纸模糊已启用",
+                    seed,
+                )
+            }
+        }
         val drawable: Drawable? = try {
             wm.drawable
         } catch (t: Throwable) {
             Log.i(TAG, "取壁纸位图失败：${t.javaClass.simpleName}: ${t.message}")
-            lastDrawableError = t.javaClass.simpleName
-            null
+            if (key != null) failed.add(key)
+            return Probe(null, "回退：取色（拿不到壁纸位图 · ${t.javaClass.simpleName}）", seed)
         }
         if (drawable == null) {
-            lastMode = "回退：取色（拿不到壁纸位图" +
-                (lastDrawableError?.let { " · $it" } ?: "") + "）"
-            return null
+            if (key != null) failed.add(key)
+            return Probe(null, "回退：取色（拿不到壁纸位图）", seed)
         }
-
         return try {
-            val small = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val frost = compute(drawable, bw, bh, radiusDp * (bw / wDp.coerceAtLeast(1f)))
+            if (key != null) {
+                cache.put(key, frost)
+                failed.remove(key)
+            }
+            Probe(
+                Bitmap.createBitmap(frost.pixels, frost.w, frost.h, Bitmap.Config.ARGB_8888),
+                "壁纸模糊已启用",
+                seed,
+            )
+        } catch (t: Throwable) {
+            Log.i(TAG, "渲染壁纸底图失败：${t.javaClass.simpleName}: ${t.message}")
+            if (key != null) failed.add(key)
+            Probe(null, "回退：取色（渲染失败 · ${t.javaClass.simpleName}）", seed)
+        }
+    }
+
+    /** 壁纸换了或授权状态变了：清掉缓存与失败记录，让下一次重新尝试。 */
+    fun invalidate() {
+        cache.evictAll()
+        failed.clear()
+        seedKey = Int.MIN_VALUE
+        seedCached = null
+    }
+
+    private fun compute(d: Drawable, bw: Int, bh: Int, radiusPx: Float): Frost {
+        val small = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        try {
             val canvas = Canvas(small)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
             // 玻璃会提饱和：模糊后颜色发灰，补一点饱和度才像透过玻璃看东西
@@ -135,38 +229,35 @@ object WallpaperGlass {
                 )
             )
             paint.colorFilter = ColorMatrixColorFilter(cm)
-            drawCenterCrop(canvas, drawable, RectF(0f, 0f, bw.toFloat(), bh.toFloat()), paint)
+            drawCenterCrop(canvas, d, RectF(0f, 0f, bw.toFloat(), bh.toFloat()), paint)
 
             val pixels = IntArray(bw * bh)
             small.getPixels(pixels, 0, bw, 0, 0, bw, bh)
-            val radius = max(2, min(bw, bh) / 12)
-            // 三次盒式模糊 ≈ 高斯，O(n) 每趟，70k 像素上开销可忽略
-            repeat(3) { boxBlur(pixels, bw, bh, radius) }
+            val r = max(2, min(bw, bh) / 12)
+            val scratch = IntArray(pixels.size)
+            // 三次盒式模糊 ≈ 高斯；复用同一块 scratch，避免每趟都新分配
+            repeat(3) { boxBlur(pixels, scratch, bw, bh, r) }
             small.setPixels(pixels, 0, bw, 0, 0, bw, bh)
-
-            roundCorners(small, radiusDp * (bw / wDp.coerceAtLeast(1f)))
-            cache.put(key, small)
-            lastMode = "壁纸模糊已启用"
-            small
-        } catch (t: Throwable) {
-            Log.i(TAG, "渲染壁纸底图失败：${t.javaClass.simpleName}: ${t.message}")
-            lastMode = "回退：取色（渲染失败）"
-            null
+            roundCorners(small, radiusPx)
+            small.getPixels(pixels, 0, bw, 0, 0, bw, bh)
+            return Frost(pixels, bw, bh)
+        } finally {
+            small.recycle()
         }
     }
 
     private fun centerCrop(sw: Int, sh: Int, dw: Float, dh: Float): Rect {
         if (sw <= 0 || sh <= 0) return Rect(0, 0, max(1, sw), max(1, sh))
         val scale = max(dw / sw, dh / sh)
-        val cw = min(sw.toFloat(), dw / scale).roundToInt().coerceAtLeast(1)
-        val ch = min(sh.toFloat(), dh / scale).roundToInt().coerceAtLeast(1)
+        val cw = min(sw.toFloat(), dw / scale).roundToInt().coerceIn(1, sw)
+        val ch = min(sh.toFloat(), dh / scale).roundToInt().coerceIn(1, sh)
         val left = ((sw - cw) / 2f).roundToInt()
         val top = ((sh - ch) / 2f).roundToInt()
         return Rect(left, top, left + cw, top + ch)
     }
 
     private fun drawCenterCrop(canvas: Canvas, d: Drawable, dst: RectF, paint: Paint) {
-        if (d is BitmapDrawable && d.bitmap != null) {
+        if (d is BitmapDrawable && d.bitmap != null && !d.bitmap.isRecycled) {
             val b = d.bitmap
             canvas.drawBitmap(b, centerCrop(b.width, b.height, dst.width(), dst.height()), dst, paint)
             return
@@ -199,10 +290,9 @@ object WallpaperGlass {
         canvas.drawPath(path, paint)
     }
 
-    /** 滑动窗口盒式模糊：先横向 src→tmp，再纵向 tmp→src。边缘用 clamp 取样。 */
-    private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) {
+    /** 滑动窗口盒式模糊：横向 src→tmp，再纵向 tmp→src。边缘 clamp 取样。 */
+    private fun boxBlur(px: IntArray, tmp: IntArray, w: Int, h: Int, r: Int) {
         if (r < 1 || w < 2 || h < 2) return
-        val tmp = IntArray(px.size)
         val n = 2 * r + 1
         for (y in 0 until h) {
             val row = y * w

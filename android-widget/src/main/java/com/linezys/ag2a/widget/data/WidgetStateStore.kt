@@ -312,6 +312,50 @@ object WidgetStateStore {
         context.widgetDataStore.edit { it.remove(stateKey(normalizeRange(range))) }
     }
 
+    /**
+     * 区间数据与月热力图**一次 edit 落盘**。
+     * 分两次写会出现「新区间数字 + 旧热力图」的中间态（DataStore 每次 edit 各自原子，
+     * 两次之间并不原子）。monthDays 为空时不动全局键。
+     */
+    suspend fun writeRangeStateWithMonth(context: Context, state: WidgetState) {
+        val range = normalizeRange(state.rangeKey)
+        val cleaned = state.copy(
+            rangeKey = range,
+            rangeLabel = rangeLabel(range),
+            loadingAt = if (state.loading) System.currentTimeMillis() else 0L,
+        )
+        val encodedMonth = if (state.monthDays.isEmpty()) null else encodeMonthDays(state.monthDays)
+        context.widgetDataStore.edit { prefs ->
+            prefs[stateKey(range)] = cleaned.toJson()
+            if (encodedMonth != null && prefs[KEY_MONTH_DAYS] != encodedMonth) {
+                prefs[KEY_MONTH_DAYS] = encodedMonth
+            }
+        }
+    }
+
+    /**
+     * 清掉过期的乐观 loading，返回是否有改动。
+     * ⛔ resolveState 里的时间判定只在 DataStore 有写入时重新求值，不会自触发；
+     *    Worker 被系统杀掉后必须有人主动扫一次，否则转圈会挂到下一次周期刷新。
+     */
+    suspend fun clearStaleLoading(context: Context): Boolean {
+        val now = System.currentTimeMillis()
+        var changed = false
+        context.widgetDataStore.edit { prefs ->
+            RANGES.forEach { range ->
+                val raw = prefs[stateKey(range)] ?: return@forEach
+                val saved = WidgetState.fromJson(raw)
+                if (saved.loading &&
+                    (saved.loadingAt <= 0L || now - saved.loadingAt > LOADING_STALE_MS)
+                ) {
+                    prefs[stateKey(range)] = saved.copy(loading = false, loadingAt = 0L).toJson()
+                    changed = true
+                }
+            }
+        }
+        return changed
+    }
+
     suspend fun baseUrl(context: Context): String {
         val prefs = context.widgetDataStore.data.first()
         return prefs[KEY_BASE_URL] ?: baseUrlFor(prefs[KEY_PORT] ?: DEFAULT_PORT)

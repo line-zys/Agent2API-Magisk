@@ -20,7 +20,9 @@ import com.linezys.ag2a.widget.ui.AppWindow
 import com.linezys.ag2a.widget.ui.StylePreviewView
 import com.linezys.ag2a.widget.ui.WallpaperGlass
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,18 +50,29 @@ class AddToHomeActivity : ComponentActivity() {
     private lateinit var enableWallpaper: TextView
     private var appearance = WidgetAppearance()
     private var appearanceTouched = false
-    private var wallpaperAsked = false
+    private var diagReport: Diagnostics.Report? = null
+
+    /** 授权是否已问过一次：必须持久化，否则进程重建后又回到「弹窗」分支，
+     *  而系统可能已永久拒绝，用户会反复点无效。 */
+    private val prefs by lazy { getSharedPreferences("ag2a_home", MODE_PRIVATE) }
+    private var wallpaperAsked: Boolean
+        get() = prefs.getBoolean("wallpaper_asked", false)
+        set(value) = prefs.edit().putBoolean("wallpaper_asked", value).apply()
 
     private val wallpaperPerm = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
         wallpaperAsked = true
+        WallpaperGlass.invalidate()
         lifecycleScope.launch {
-            WallpaperGlass.render(this@AddToHomeActivity, 200f, 200f, 24f)
+            withContext(Dispatchers.IO) {
+                WallpaperGlass.probe(this@AddToHomeActivity, 200f, 200f, 24f)
+            }
             if (!granted) {
                 findViewById<TextView>(R.id.status).text =
                     getString(R.string.home_wallpaper_denied)
             }
+            diagReport = null
             updateWallpaperButton()
             refreshConfigStatus(findViewById(R.id.configStatus))
             updateAllWidgets(this@AddToHomeActivity)
@@ -92,7 +105,10 @@ class AddToHomeActivity : ComponentActivity() {
             val perm = WallpaperGlass.missingPermission(this)
             if (perm == null) {
                 lifecycleScope.launch {
-                    WallpaperGlass.render(this@AddToHomeActivity, 200f, 200f, 24f)
+                    withContext(Dispatchers.IO) {
+                        WallpaperGlass.probe(this@AddToHomeActivity, 200f, 200f, 24f)
+                    }
+                    diagReport = null
                     updateWallpaperButton()
                     refreshConfigStatus(findViewById(R.id.configStatus))
                     updateAllWidgets(this@AddToHomeActivity)
@@ -298,8 +314,19 @@ class AddToHomeActivity : ComponentActivity() {
                 if (state.needLogin) {
                     view.append("\n" + getString(R.string.home_need_relogin))
                 }
-                // 设备侧自诊断：前台直连 vs 后台 Worker 是区分「系统限制」与「代码/网关问题」的关键
-                view.append("\n" + Diagnostics.report(this@AddToHomeActivity))
+                // 设备侧自诊断：前台直连 vs 后台 Worker 是区分「系统限制」与「代码/网关问题」的关键。
+                // ⛔ 只在首次进入或用户主动点击时跑：以前每次 pinWidget 后都跑，
+                //    连加三个组件会白发三次 /api/panel/status 并做三次模糊。
+                val diag = diagReport
+                    ?: Diagnostics.report(this@AddToHomeActivity).also { diagReport = it }
+                view.append("\n" + diag.text)
+                // 预览卡按本机真实能力渲染：能取到壁纸才是低覆盖 + 染色，否则是高覆盖回退
+                previewLiquid.blurAvailable = diag.blurAvailable
+                previewLiquid.glassSeed = diag.seed
+                view.setOnClickListener {
+                    diagReport = null
+                    refreshConfigStatus(view)
+                }
                 updateWallpaperButton()
                 val dotColor = when {
                     state.needLogin -> R.color.w_danger

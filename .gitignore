@@ -16,5 +16,6 @@ src/bin/
 
 # 签名密钥：一律不入库（CI 从 GitHub Actions secret 解码到 runner 临时目录）
 android-widget/keystore/
-*.jks
-*.keystore
+# ⚠ 不用全局 *.jks / *.keystore：范围过宽会把将来需要入库的测试密钥也静默忽略
+android-widget/*.jks
+android-widget/*.keystore
