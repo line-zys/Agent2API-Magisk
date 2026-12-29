@@ -17,4 +17,16 @@
                 android:type="linear" />
         </shape>
     </item>
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="24dp" />
+            <gradient
+                android:angle="270"
+                android:centerColor="@android:color/transparent"
+                android:centerY="0.62"
+                android:endColor="@color/lg_scrim"
+                android:startColor="@android:color/transparent"
+                android:type="linear" />
+        </shape>
+    </item>
 </layer-list>

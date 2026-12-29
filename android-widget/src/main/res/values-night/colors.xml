@@ -69,4 +69,5 @@
     <color name="lg_frost_top">#28FFFFFF</color>
     <color name="lg_frost_mid">#1CFFFFFF</color>
     <color name="lg_frost_bottom">#12FFFFFF</color>
+    <color name="lg_scrim">#38000000</color>
 </resources>

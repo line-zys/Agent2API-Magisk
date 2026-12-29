@@ -69,6 +69,8 @@
     <color name="lg_frost_top">#24FFFFFF</color>
     <color name="lg_frost_mid">#18FFFFFF</color>
     <color name="lg_frost_bottom">#10FFFFFF</color>
+    <!-- 底部压暗/提亮：底栏文字所在的区域单独给一点对比度，不牺牲整体透明感 -->
+    <color name="lg_scrim">#2EF8F8FA</color>
 
     <!-- 选中区间胶囊：半透明白 + 亮边，不再是纯白实心 -->
     <color name="lg_seg_top">#4DFFFFFF</color>
