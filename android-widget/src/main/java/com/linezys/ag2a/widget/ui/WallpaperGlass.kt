@@ -44,6 +44,23 @@ object WallpaperGlass {
     var lastMode: String = "未渲染"
         private set
 
+    /** 取壁纸位图失败的原因（SecurityException = 需要授权）。 */
+    @Volatile
+    var lastDrawableError: String? = null
+        private set
+
+    /** 读取壁纸位图所需的权限；已授予时返回 null。 */
+    fun missingPermission(context: Context): String? {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, perm) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        return if (granted) null else perm
+    }
+
     /** 壁纸主色（API 27+，免权限）。用于把玻璃底色染成壁纸的色调。 */
     fun seedColor(context: Context): Int? = try {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
@@ -86,10 +103,12 @@ object WallpaperGlass {
             wm.drawable
         } catch (t: Throwable) {
             Log.i(TAG, "取壁纸位图失败：${t.javaClass.simpleName}: ${t.message}")
+            lastDrawableError = t.javaClass.simpleName
             null
         }
         if (drawable == null) {
-            lastMode = "回退：取色（拿不到壁纸位图）"
+            lastMode = "回退：取色（拿不到壁纸位图" +
+                (lastDrawableError?.let { " · $it" } ?: "") + "）"
             return null
         }
 

@@ -9,7 +9,6 @@ import com.linezys.ag2a.widget.R
 import com.linezys.ag2a.widget.data.WidgetAppearance
 import com.linezys.ag2a.widget.data.WidgetLook
 import kotlin.math.roundToInt
-import kotlin.math.max
 
 /**
  * 单个小组件的渲染调色板：由全局外观（石墨玻璃 / 液态玻璃 + 不透明度）解析而来。
@@ -116,31 +115,44 @@ object WidgetPalettes {
         return if (night) liquidDark(o, blurred, seed) else liquidLight(o, blurred, seed)
     }
 
-    /** 深色玻璃底：壁纸主色压到暗部后与中性深灰混合，避免永远是死板的 #2E3036。 */
-    private fun darkTintRgb(seed: Int?): IntArray {
-        val base = intArrayOf(46, 48, 54)
-        if (seed == null) return base
-        val r = (seed shr 16) and 0xFF
-        val g = (seed shr 8) and 0xFF
-        val b = seed and 0xFF
-        val k = 72f / max(1, max(r, max(g, b)))
+    /**
+     * 把壁纸主色整形成玻璃底色：保留色相、提饱和、把明度压到目标档。
+     * 直接按 RGB 缩放会把色相洗掉（看起来永远是灰的），必须在 HSV 里做。
+     */
+    private fun shapeSeed(seed: Int, value: Float, satMul: Float): IntArray {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(seed, hsv)
+        hsv[1] = (hsv[1] * satMul).coerceIn(0f, 1f)
+        hsv[2] = value.coerceIn(0f, 1f)
+        val c = android.graphics.Color.HSVToColor(hsv)
         return intArrayOf(
-            (base[0] * 0.45f + r * k * 0.55f).roundToInt().coerceIn(0, 255),
-            (base[1] * 0.45f + g * k * 0.55f).roundToInt().coerceIn(0, 255),
-            (base[2] * 0.45f + b * k * 0.55f).roundToInt().coerceIn(0, 255),
+            android.graphics.Color.red(c),
+            android.graphics.Color.green(c),
+            android.graphics.Color.blue(c),
         )
     }
 
+    /** 深色玻璃底：72% 壁纸色 + 28% 中性深灰，色相明显跟壁纸走。 */
+    private fun darkTintRgb(seed: Int?): IntArray {
+        val base = intArrayOf(46, 48, 54)
+        if (seed == null) return base
+        val s = shapeSeed(seed, value = 0.36f, satMul = 1.35f)
+        return intArrayOf(
+            (base[0] * 0.28f + s[0] * 0.72f).roundToInt().coerceIn(0, 255),
+            (base[1] * 0.28f + s[1] * 0.72f).roundToInt().coerceIn(0, 255),
+            (base[2] * 0.28f + s[2] * 0.72f).roundToInt().coerceIn(0, 255),
+        )
+    }
+
+    /** 浅色玻璃底：淡壁纸色 + 近白，保证近黑文字始终可读。 */
     private fun lightTintRgb(seed: Int?): IntArray {
         val base = intArrayOf(250, 250, 252)
         if (seed == null) return base
-        val r = (seed shr 16) and 0xFF
-        val g = (seed shr 8) and 0xFF
-        val b = seed and 0xFF
+        val s = shapeSeed(seed, value = 0.97f, satMul = 0.45f)
         return intArrayOf(
-            (base[0] * 0.84f + r * 0.16f).roundToInt().coerceIn(0, 255),
-            (base[1] * 0.84f + g * 0.16f).roundToInt().coerceIn(0, 255),
-            (base[2] * 0.84f + b * 0.16f).roundToInt().coerceIn(0, 255),
+            (base[0] * 0.62f + s[0] * 0.38f).roundToInt().coerceIn(0, 255),
+            (base[1] * 0.62f + s[1] * 0.38f).roundToInt().coerceIn(0, 255),
+            (base[2] * 0.62f + s[2] * 0.38f).roundToInt().coerceIn(0, 255),
         )
     }
 

@@ -1404,7 +1404,9 @@ private fun FullBody(
     // 10sp 文本实际行高约 14dp，底栏保留 16dp 并参与高度预算，6x3 下也能完整显示更新时间/打开面板。
     val footerH = if (contentH >= 330f) 17f else 16f
     val statsH = if (contentH >= 330f) 46f else 44f
-    val trendH = if (contentH >= 400f) 40f else 32f
+    val heatLabelH = 14f
+    val heatLabelGap = 3f
+    val minHeatH = 57f
 
     val tokenText = CostFormatter.compact(state.tokens)
     val heroBase = when {
@@ -1424,23 +1426,22 @@ private fun FullBody(
     }
     val costSp = if (costText.length >= 8) (costBase - 2).coerceAtLeast(14) else costBase
 
-    fun panelHeight(stats: Boolean, trend: Boolean): Float {
-        val extraBlocks = (if (stats) 1 else 0) + (if (trend) 1 else 0)
-        val gaps = 4 + extraBlocks
-        val fixed = topbarH + heroH + segH + footerH +
-            (if (stats) statsH else 0f) +
-            (if (trend) trendH else 0f) +
-            gap * gaps
-        return contentH - fixed
+    // 空间预算：统计条 + 分布面板 + 月度热力图。
+    // 热力图比折线更密、更实用，而且能把 4x4 拉高后多出来的高度吃掉 ——
+    // 模型只有两三个时分布面板本身填不满，以前那多出来的一截就是大片空白。
+    val showStats = contentH >= 268f
+    val fixedBase = topbarH + heroH + segH + footerH + (if (showStats) statsH else 0f)
+    val gapsBase = 4 + (if (showStats) 1 else 0)
+    val avail = contentH - fixedBase - gap * gapsBase
+    val heatBlockH = heatLabelH + heatLabelGap + minHeatH + gap
+    val showHeat = state.monthDays.isNotEmpty() && avail >= 88f + heatBlockH
+    val heatH = if (showHeat) {
+        ((avail - 88f - heatBlockH) * 0.6f + minHeatH).coerceIn(minHeatH, 108f)
+    } else {
+        0f
     }
-
-    // 预算优先级：分布面板 > 折线趋势 > 统计条；6x3 看板优先保证折线可见
-    var showStats = contentH >= 268f
-    var showTrend = contentH >= 292f && state.trend.size > 1
-    if (showTrend && panelHeight(showStats, true) < 88f) showTrend = false
-    if (showStats && panelHeight(true, showTrend) < 66f) showStats = false
-    if (showTrend && panelHeight(false, true) < 88f) showTrend = false
-    val panelH = panelHeight(showStats, showTrend).coerceAtLeast(64f)
+    val panelH = (avail - (if (showHeat) heatH + heatLabelH + heatLabelGap + gap else 0f))
+        .coerceAtLeast(64f)
 
     val panelPadH = if (contentW >= 300f) 14f else 10f
     val panelPadV = if (contentH >= 300f) 10f else 8f
@@ -1522,36 +1523,19 @@ private fun FullBody(
             Spacer(GlanceModifier.height(gap.dp))
             StatsStrip(state, contentW, statsH)
         }
-        if (showTrend) {
+        if (showHeat) {
             Spacer(GlanceModifier.height(gap.dp))
-            Row(
-                modifier = GlanceModifier.fillMaxWidth().height(trendH.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = GlanceModifier.width(84.dp)) {
-                    Text(
-                        "Token 趋势",
-                        style = TextStyle(
-                            color = palette.textSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                    )
-                    Spacer(GlanceModifier.height(1.dp))
-                    Text(
-                        "近 14 天",
-                        style = TextStyle(color = palette.textTertiary, fontSize = 10.sp),
-                        maxLines = 1,
-                    )
-                }
-                Spacer(GlanceModifier.width(8.dp))
-                SparklineView(
-                    points = state.trend,
-                    widthDp = (contentW - 92f).coerceAtLeast(60f),
-                    heightDp = trendH,
-                )
-            }
+            HeatTitleRow(
+                compact = true,
+                modifier = GlanceModifier.fillMaxWidth().height(heatLabelH.dp),
+            )
+            Spacer(GlanceModifier.height(heatLabelGap.dp))
+            MonthHeatmapView(
+                monthDays = state.monthDays,
+                widthDp = contentW,
+                heightDp = heatH,
+                showLabels = false,
+            )
         }
 
         Spacer(GlanceModifier.height(gap.dp))

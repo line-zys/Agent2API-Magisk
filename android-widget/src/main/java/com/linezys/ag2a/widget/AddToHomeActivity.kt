@@ -18,6 +18,7 @@ import com.linezys.ag2a.widget.data.WidgetLook
 import com.linezys.ag2a.widget.data.WidgetStateStore
 import com.linezys.ag2a.widget.ui.AppWindow
 import com.linezys.ag2a.widget.ui.StylePreviewView
+import com.linezys.ag2a.widget.ui.WallpaperGlass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -44,8 +45,24 @@ class AddToHomeActivity : ComponentActivity() {
     private lateinit var presetBalanced: TextView
     private lateinit var presetThick: TextView
     private lateinit var gatewayDot: View
+    private lateinit var enableWallpaper: TextView
     private var appearance = WidgetAppearance()
     private var appearanceTouched = false
+
+    private val wallpaperPerm = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        lifecycleScope.launch {
+            WallpaperGlass.render(this@AddToHomeActivity, 200f, 200f, 24f)
+            if (!granted) {
+                findViewById<TextView>(R.id.status).text =
+                    getString(R.string.home_wallpaper_denied)
+            }
+            updateWallpaperButton()
+            refreshConfigStatus(findViewById(R.id.configStatus))
+            updateAllWidgets(this@AddToHomeActivity)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +85,21 @@ class AddToHomeActivity : ComponentActivity() {
         presetBalanced = findViewById(R.id.presetBalanced)
         presetThick = findViewById(R.id.presetThick)
         gatewayDot = findViewById(R.id.gatewayDot)
+        enableWallpaper = findViewById(R.id.enableWallpaper)
+        enableWallpaper.setOnClickListener {
+            val perm = WallpaperGlass.missingPermission(this)
+            if (perm != null) {
+                wallpaperPerm.launch(perm)
+            } else {
+                lifecycleScope.launch {
+                    WallpaperGlass.render(this@AddToHomeActivity, 200f, 200f, 24f)
+                    updateWallpaperButton()
+                    refreshConfigStatus(findViewById(R.id.configStatus))
+                    updateAllWidgets(this@AddToHomeActivity)
+                }
+            }
+        }
+        updateWallpaperButton()
 
         val status = findViewById<TextView>(R.id.status)
         val configStatus = findViewById<TextView>(R.id.configStatus)
@@ -99,6 +131,16 @@ class AddToHomeActivity : ComponentActivity() {
                 appearance = saved
                 renderAppearance()
             }
+        }
+    }
+
+    private fun updateWallpaperButton() {
+        if (!::enableWallpaper.isInitialized) return
+        val blocked = WallpaperGlass.missingPermission(this) != null
+        enableWallpaper.text = if (blocked) {
+            getString(R.string.home_enable_wallpaper)
+        } else {
+            getString(R.string.home_wallpaper_on)
         }
     }
 
@@ -245,6 +287,9 @@ class AddToHomeActivity : ComponentActivity() {
                 if (state.needLogin) {
                     view.append("\n" + getString(R.string.home_need_relogin))
                 }
+                // 设备侧自诊断：前台直连 vs 后台 Worker 是区分「系统限制」与「代码/网关问题」的关键
+                view.append("\n" + Diagnostics.report(this@AddToHomeActivity))
+                updateWallpaperButton()
                 val dotColor = when {
                     state.needLogin -> R.color.w_danger
                     state.error != null -> R.color.w_warning
