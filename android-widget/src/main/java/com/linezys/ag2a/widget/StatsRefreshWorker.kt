@@ -83,8 +83,10 @@ class StatsRefreshWorker(
                 loadingChanged = true
             }
         }
-        if (loadingChanged) updateAllWidgets(context)
-        if (loadingChanged) RefreshScheduler.scheduleStaleSweep(context)
+        if (loadingChanged) {
+            updateAllWidgets(context)
+            RefreshScheduler.scheduleStaleSweep(context)
+        }
 
         val baseUrl = WidgetStateStore.baseUrl(context)
         val initialAccess = try {

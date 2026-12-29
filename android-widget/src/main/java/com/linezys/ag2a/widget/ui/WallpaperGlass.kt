@@ -64,14 +64,25 @@ object WallpaperGlass {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    private var seedCached: Int? = null
+    /** id 与颜色必须**一起**发布：两个 volatile 字段分开写，别的线程会读到新 id 配旧颜色。 */
+    private class Seed(val id: Int, val color: Int?)
 
     @Volatile
-    private var seedKey: Int = Int.MIN_VALUE
+    private var seedCache: Seed? = null
 
-    /** 一次探测的结果，调用方自己持有，不依赖全局可变状态。 */
-    data class Probe(val bitmap: Bitmap?, val mode: String, val seed: Int?)
+    /** 重绘通知节流：同一 key 5 秒内只通知一次，硬性掐断「算完→淘汰→重绘→又未命中」的循环。 */
+    @Volatile
+    private var lastNotifyKey: String? = null
+
+    @Volatile
+    private var lastNotifyAt: Long = 0L
+
+    /**
+     * 一次探测的结果，调用方自己持有，不依赖全局可变状态。
+     * ⚠ 只报「有没有底图」，不回 Bitmap：三个调用方都只需要布尔值，
+     *   回 Bitmap 等于每次探测白分配 280KB 再立刻扔掉。
+     */
+    data class Probe(val blurred: Boolean, val mode: String, val seed: Int?)
 
     /** 读取壁纸位图所需权限；已授予返回 null。 */
     fun missingPermission(context: Context): String? {
@@ -103,7 +114,8 @@ object WallpaperGlass {
             return null
         }
         val id = wallpaperId(wm)
-        if (id >= 0 && id == seedKey) return seedCached
+        val cached = seedCache
+        if (id >= 0 && cached != null && cached.id == id) return cached.color
         val color = try {
             wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)?.primaryColor?.toArgb()
         } catch (t: Throwable) {
@@ -111,8 +123,7 @@ object WallpaperGlass {
             null
         }
         if (id >= 0) {
-            seedKey = id
-            seedCached = color
+            seedCache = Seed(id, color)
         }
         return color
     }
@@ -154,14 +165,21 @@ object WallpaperGlass {
         scope.launch {
             try {
                 val probe = probe(app, wDp, hDp, radiusDp)
-                if (probe.bitmap != null) {
-                    runCatching { updateAllWidgets(app) }
-                }
+                if (probe.blurred) notifyRedraw(app, key)
             } finally {
                 inFlight.remove(key)
             }
         }
         return null
+    }
+
+    /** 通知桌面重绘，同一 key 5 秒内只发一次（防缓存抖动变成重绘风暴）。 */
+    private fun notifyRedraw(context: Context, key: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key == lastNotifyKey && now - lastNotifyAt < 5_000L) return
+        lastNotifyKey = key
+        lastNotifyAt = now
+        runCatching { updateAllWidgets(context) }
     }
 
     /** 同步探测，**只允许在 IO 线程调用**（Activity 诊断 / 预热用）。 */
@@ -172,17 +190,13 @@ object WallpaperGlass {
         val wm = try {
             WallpaperManager.getInstance(app)
         } catch (t: Throwable) {
-            return Probe(null, "回退：取色（WallpaperManager 不可用）", seed)
+            return Probe(false, "回退：取色（WallpaperManager 不可用）", seed)
         }
         val id = wallpaperId(wm)
         val key = if (id >= 0) "$id:$bw:$bh:$radiusDp" else null
         if (key != null) {
             cache.get(key)?.let {
-                return Probe(
-                    Bitmap.createBitmap(it.pixels, it.w, it.h, Bitmap.Config.ARGB_8888),
-                    "壁纸模糊已启用",
-                    seed,
-                )
+                return Probe(true, "壁纸模糊已启用", seed)
             }
         }
         val drawable: Drawable? = try {
@@ -190,11 +204,11 @@ object WallpaperGlass {
         } catch (t: Throwable) {
             Log.i(TAG, "取壁纸位图失败：${t.javaClass.simpleName}: ${t.message}")
             if (key != null) failed.add(key)
-            return Probe(null, "回退：取色（拿不到壁纸位图 · ${t.javaClass.simpleName}）", seed)
+            return Probe(false, "回退：取色（拿不到壁纸位图 · ${t.javaClass.simpleName}）", seed)
         }
         if (drawable == null) {
             if (key != null) failed.add(key)
-            return Probe(null, "回退：取色（拿不到壁纸位图）", seed)
+            return Probe(false, "回退：取色（拿不到壁纸位图）", seed)
         }
         return try {
             val frost = compute(drawable, bw, bh, radiusDp * (bw / wDp.coerceAtLeast(1f)))
@@ -202,15 +216,11 @@ object WallpaperGlass {
                 cache.put(key, frost)
                 failed.remove(key)
             }
-            Probe(
-                Bitmap.createBitmap(frost.pixels, frost.w, frost.h, Bitmap.Config.ARGB_8888),
-                "壁纸模糊已启用",
-                seed,
-            )
+            Probe(true, "壁纸模糊已启用", seed)
         } catch (t: Throwable) {
             Log.i(TAG, "渲染壁纸底图失败：${t.javaClass.simpleName}: ${t.message}")
             if (key != null) failed.add(key)
-            Probe(null, "回退：取色（渲染失败 · ${t.javaClass.simpleName}）", seed)
+            Probe(false, "回退：取色（渲染失败 · ${t.javaClass.simpleName}）", seed)
         }
     }
 
@@ -218,9 +228,12 @@ object WallpaperGlass {
     fun invalidate() {
         cache.evictAll()
         failed.clear()
-        inFlight.clear()
-        seedKey = Int.MIN_VALUE
-        seedCached = null
+        // ⚠ 不清 inFlight：正在跑的协程 finally 会 remove，这里清空反而会让
+        //   它误删「新一代」的同名 key，导致重复计算。旧壁纸 id 的 key 与新 id 不同，
+        //   算完写回缓存也只是多一条会被 LRU 淘汰的旧条目，无害。
+        seedCache = null
+        lastNotifyKey = null
+        lastNotifyAt = 0L
     }
 
     private fun compute(d: Drawable, bw: Int, bh: Int, radiusPx: Float): Frost {

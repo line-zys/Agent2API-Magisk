@@ -104,10 +104,17 @@ else
         if "$_pm" path com.linezys.ag2a.widget >/dev/null 2>&1; then
             if [ -n "$_pto" ]; then
                 "$_pto" 60 "$_pm" uninstall com.linezys.ag2a.widget >/dev/null 2>&1
-                "$_pto" 60 "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
             else
                 "$_pm" uninstall com.linezys.ag2a.widget >/dev/null 2>&1
-                "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
+            fi
+            # 整包卸载失败（多用户 / 系统预置）才退到 --user 0；
+            # 无条件再卸一次会在已经卸掉后再报一次错，日志里全是噪声。
+            if "$_pm" path com.linezys.ag2a.widget >/dev/null 2>&1; then
+                if [ -n "$_pto" ]; then
+                    "$_pto" 60 "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
+                else
+                    "$_pm" uninstall --user 0 com.linezys.ag2a.widget >/dev/null 2>&1
+                fi
             fi
             # 不能无论成败都报「已卸载」：以 pm path 是否还在为准
             if "$_pm" path com.linezys.ag2a.widget >/dev/null 2>&1; then

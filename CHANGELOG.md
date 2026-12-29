@@ -7,6 +7,25 @@
 
 ---
 
+## 伴生小组件 v0.8.3：液态玻璃自审修复（两轮）
+
+第一轮（P0–P3）：
+
+- **壁纸磨砂此前完全没生效**：Manifest 只声明了 `INTERNET`，对未声明的权限调 `requestPermissions` 会直接返回拒绝且不弹窗，`WallpaperManager.getDrawable` 永远 `SecurityException`。补 `READ_MEDIA_IMAGES` 与 `READ_EXTERNAL_STORAGE`（maxSdk 32）。
+- **底图缓存改存像素而非 Bitmap**：Bitmap 交给 RemoteViews 后宿主可能回收，复用同一实例会 "trying to use a recycled bitmap" 崩溃。现在缓存 `IntArray`，每次新建 Bitmap。
+- **composition 不再阻塞**：`render()` 只在缓存命中时同步返回，未命中异步算完再请求重绘；Activity / 诊断改走 `Dispatchers.IO` 的 `probe()`，不再在主线程解码壁纸 + 三趟模糊。
+- 更新互斥锁改原子创建，消除「判残留 → 删锁 → 重抢」的 TOCTOU；新增过期加载态兜底扫描（95 秒），Worker 被系统杀掉不再永久转圈。
+- 区间数据与月热力图一次 `edit` 落盘，不再出现「新区间数字 + 旧热力图」的中间态；4×4 无月度数据时恢复折线趋势，不因引入热力图静默删掉原有功能。
+- 卸载伴生 App 加 60 秒超时并以 `pm path` 核实结果；签名守卫改挂 `packageRelease`，不再先产出未签名 APK 再失败。
+
+第二轮（复核第一轮改动时新发现）：
+
+- **兜底扫描会把组件打成一屏 0**：只清 `loading` 会让从未成功过的区间掉进正常面板。现在这类区间落一条「刷新超时，点按组件重试」，并覆盖「已配置但该区间从无缓存」的永久转圈路径。
+- **抢锁仍可能误删活锁**：删残留前复核 pid 未变、抢到后回读确认锁里是自己；有 `flock` 时优先用内核锁（进程死了自动释放，压根没有残留锁）。20 并发实测两条路径都只有 1 个持有者、无残留。
+- 壁纸主色的 id 与颜色改为一次发布，避免读到新 id 配旧颜色；重绘通知按 key 节流 5 秒，硬性掐断缓存抖动引起的重绘风暴；`invalidate()` 不再清 in-flight，避免误删新一代同名 key。
+- 探测结果只报布尔值不回 Bitmap（三个调用方都只判空，原来每次白分配 280KB）；应用入口页诊断加互斥，`onResume` 与授权回调不再并发打两次 `/api/panel/status`。
+- 卸载时整包卸载失败才退到 `--user 0`；CI 的 ELF 校验补 `PN_XNUM` 与 section 头边界检查。
+
 ## 伴生小组件 v0.8.2：液态玻璃重做（真壁纸模糊 + 光学边缘 + 磨砂）
 
 - 新增 `WallpaperGlass`：取壁纸位图 → 中心裁切降采样 → 三趟盒式模糊 → 提饱和 → 圆角输出，按壁纸 ID 缓存。RemoteViews 没有 backdrop blur，只能自绘；拿不到壁纸时回退。

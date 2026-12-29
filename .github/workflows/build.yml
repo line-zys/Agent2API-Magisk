@@ -131,7 +131,7 @@ jobs:
                   shoff = int.from_bytes(d[40:48], "little")
                   shentsize = int.from_bytes(d[58:60], "little")
                   # PN_XNUM(0xffff)：真实段数在 section 0 的 sh_info 里，直接用 phnum 会遍历 65535 次
-                  if phnum == 0xFFFF and shoff and shentsize >= 64:
+                  if phnum == 0xFFFF and shoff > 0 and shentsize >= 64 and shoff + 48 <= len(d):
                       phnum = int.from_bytes(d[shoff + 44:shoff + 48], "little")
                   if phentsize < 56 or phoff <= 0 or phnum <= 0 or phoff + phnum * phentsize > len(d):
                       sys.exit("%s 程序头表越界或非法（phoff=%d phnum=%d phentsize=%d）" % (path, phoff, phnum, phentsize))

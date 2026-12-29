@@ -37,7 +37,7 @@ object Diagnostics {
         val seedText = glass.seed?.let { String.format(Locale.US, "#%06X", it and 0xFFFFFF) } ?: "取不到"
         Report(
             text = "$probe\n${glass.mode}\n壁纸主色 $seedText · $permText",
-            blurAvailable = glass.bitmap != null,
+            blurAvailable = glass.blurred,
             seed = glass.seed,
         )
     }

@@ -22,6 +22,7 @@ import com.linezys.ag2a.widget.ui.WallpaperGlass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,6 +52,13 @@ class AddToHomeActivity : ComponentActivity() {
     private var appearance = WidgetAppearance()
     private var appearanceTouched = false
     private var diagReport: Diagnostics.Report? = null
+
+    /** 诊断只跑一份：onResume 与授权回调可能同时触发，不加锁会并发打两次 /api/panel/status。 */
+    private val diagMutex = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun diagnosticsReport(): Diagnostics.Report = diagMutex.withLock {
+        diagReport ?: Diagnostics.report(this).also { diagReport = it }
+    }
 
     /** 授权是否已问过一次：必须持久化，否则进程重建后又回到「弹窗」分支，
      *  而系统可能已永久拒绝，用户会反复点无效。 */
@@ -317,8 +325,7 @@ class AddToHomeActivity : ComponentActivity() {
                 // 设备侧自诊断：前台直连 vs 后台 Worker 是区分「系统限制」与「代码/网关问题」的关键。
                 // ⛔ 只在首次进入或用户主动点击时跑：以前每次 pinWidget 后都跑，
                 //    连加三个组件会白发三次 /api/panel/status 并做三次模糊。
-                val diag = diagReport
-                    ?: Diagnostics.report(this@AddToHomeActivity).also { diagReport = it }
+                val diag = diagnosticsReport()
                 view.append("\n" + diag.text)
                 // 预览卡按本机真实能力渲染：能取到壁纸才是低覆盖 + 染色，否则是高覆盖回退
                 previewLiquid.blurAvailable = diag.blurAvailable

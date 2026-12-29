@@ -51,6 +51,9 @@ object WidgetStateStore {
     /** 乐观 loading 的最长有效期：Worker 被系统杀掉时不至于让组件永久转圈。 */
     private const val LOADING_STALE_MS = 90_000L
 
+    /** 兜底扫描清掉过期 loading 时给的文案：必须可重试，不能让用户对着一屏 0 猜。 */
+    private const val STALE_ERROR = "刷新超时，点按组件重试"
+
     /** 与上游 /api/stats/summary 的 range 白名单一致（不含需要起止日期的 custom）。 */
     val RANGES = listOf("today", "yesterday", "7", "month", "all")
 
@@ -340,15 +343,42 @@ object WidgetStateStore {
      */
     suspend fun clearStaleLoading(context: Context): Boolean {
         val now = System.currentTimeMillis()
+        val configured = isConfigured(context)
+        val active = if (configured) activeRanges(context) else emptyList()
         var changed = false
         context.widgetDataStore.edit { prefs ->
             RANGES.forEach { range ->
-                val raw = prefs[stateKey(range)] ?: return@forEach
+                val key = stateKey(range)
+                val raw = prefs[key]
+                if (raw == null) {
+                    // 已配置、桌面上确实摆着这个区间、却从没落过任何缓存：
+                    // resolveState 对 saved==null 一律判 loading，且没有 loadingAt 可过期，
+                    // 不在这里兜底就是永久转圈。
+                    if (configured && range in active) {
+                        prefs[key] = WidgetState(
+                            configured = true,
+                            baseUrl = prefs[KEY_BASE_URL] ?: baseUrlFor(prefs[KEY_PORT] ?: DEFAULT_PORT),
+                            rangeKey = range,
+                            rangeLabel = rangeLabel(range),
+                            error = STALE_ERROR,
+                        ).toJson()
+                        changed = true
+                    }
+                    return@forEach
+                }
                 val saved = WidgetState.fromJson(raw)
                 if (saved.loading &&
                     (saved.loadingAt <= 0L || now - saved.loadingAt > LOADING_STALE_MS)
                 ) {
-                    prefs[stateKey(range)] = saved.copy(loading = false, loadingAt = 0L).toJson()
+                    // ⛔ 不能只清 loading：从未成功过的区间（lastUpdated==0）会掉进
+                    //    「全 0 面板」，用户会以为真的没用量的。必须留一条可重试的错误。
+                    //    已有旧数据的区间则静默回到旧数据 + 旧时间戳，不打扰。
+                    prefs[key] = saved.copy(
+                        loading = false,
+                        loadingAt = 0L,
+                        error = saved.error
+                            ?: STALE_ERROR.takeIf { saved.lastUpdated == 0L && !saved.needLogin },
+                    ).toJson()
                     changed = true
                 }
             }
