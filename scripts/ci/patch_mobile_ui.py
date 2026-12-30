@@ -2,6 +2,10 @@
 # -*- coding: utf-8 -*-
 """给上游运行体里的手机面板（ui/m/mobile.js）打「模型连通测试可选 API Key」补丁。
 
+⚠ 上游 3.7.9 起已原生实现这套能力（Key 选择器 + 记忆 + 权限校验 + 显式传 Key +
+  401 不跳走），本脚本会正向检测并**直接跳过**，不再硬打。保留补丁是为了兼容
+  3.7.8 及更早的运行体（钉版回退时仍需要）。
+
 背景（上游 3.7.4 / 3.7.5 现状）：
   - 手机面板「在线模型连通测试」弹窗没有 Key 选择器，调 /api/models/test 也不传所选 Key；
   - 全局请求函数会从本地缓存塞一个旧的 x-api-key，一旦该 Key 被删/停用，后端就返回
@@ -110,8 +114,32 @@ KEY_UI_TMPL = r'''__A__.jsxs("div",{style:{display:"flex",flexDirection:"column"
 '''
 
 
+def upstream_has_native_key_picker(src):
+    """上游是否已原生实现「测试可选 API Key」。
+
+    3.7.9 起上游自己做了这套（Key 选择器 + 记忆 + 权限校验 + 显式传 Key + 401 不跳走），
+    我们的补丁就成了多余，硬打还会因为锚点变动直接构建失败。
+
+    ⛔ 不能写成「锚点找不到就跳过」——那会静默产出没补丁的坏包。这里必须**正向证明**
+       上游具备这三项能力才跳过；证明不了仍然走原来的严格锚点流程，失配就报错。
+    用语义特征而不是压缩后的变量名，跨版本重命名不影响判定。
+    """
+    # 1) /api/models/test 的封装把 apiKey 透传下去
+    helper = any(
+        "apiKey" in src[max(0, m.start() - 320):m.end() + 320]
+        for m in re.finditer(r'"/api/models/test",\{method:"POST"', src)
+    )
+    # 2) 401 invalid_api_key 时已按 apiKey 判定，不再无条件跳 Key 页
+    guard = re.search(r'\.apiKey===void 0&&\w+\?\.\("key"\)', src) is not None
+    # 3) 弹窗发送时显式带上所选 Key
+    call = re.search(r'\{apiKey:[\w?.]+\}', src) is not None
+    return helper and guard and call
+
+
 def patch_mobile_js(src):
     if MARKER in src:
+        return src, False
+    if upstream_has_native_key_picker(src):
         return src, False
 
     # 1) 请求头：支持 gatewayKey（只覆盖 x-api-key，不动面板 Authorization）
@@ -218,7 +246,10 @@ def patch_file(path):
 
     out, changed = patch_mobile_js(src)
     if not changed:
-        print(f"已包含补丁标记，跳过: {path}")
+        if MARKER in src:
+            print(f"已包含补丁标记，跳过: {path}")
+        else:
+            print(f"上游已原生支持测试选 API Key，无需补丁，跳过: {path}")
         return False
 
     node = shutil.which("node")
